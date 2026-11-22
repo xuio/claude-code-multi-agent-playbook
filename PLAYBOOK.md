@@ -750,6 +750,30 @@ anything since.
   coordinator read its output to rule out new work `[I]`.
 - Check: the lane ledger has a `closed` column (STARTER-KIT section 2.5).
 
+**R-loop-19. A second advisor from another vendor reads the same brief, blind.** Where an error
+is costly (a design before a paid run, a result that changes the direction, a plan the user asked
+for), a model from another vendor gets the consultant's brief in parallel. Neither advisor sees the
+other's report. The coordinator rules on each finding by the evidence it cites, not by how many
+advisors report it. The second advisor never replaces the consultant and approves nothing. It runs
+under deny rules (no writes, no commands). What must not reach the other vendor (test data,
+secrets) stays outside the folders it is given; a no-go file covers what cannot be moved out.
+- Why: the user asked for a second opinion from another vendor's model beside the consultant, with
+  its web search and sub-agents left on `[U]`. In four test runs on made-up result notes with
+  planted errors, Gemini at its strongest reasoning level found 4 of 4 and three times 6 of 6, in
+  159 to 254 s and 29k to 48k tokens per run, none of them Claude tokens `[M]` (n = 4, cases
+  written for the test). Whether it finds errors the consultant misses on real work is not measured
+  `[O]`. The limits need care. With the Antigravity plugin 0.31.1 and its CLI 1.5.14, the plain
+  `--read-only` mode ends a run with no reply at the first refused call, while a deny rule returns
+  an error and the run goes on. Web search and sub-agents need no permission there, so no rule
+  switches them off; sub-agents fall under the same deny rules. The CLI also reads everything under
+  the folder it is started in. A no-go rule holds for a path's spelling on disk only: on a volume
+  that ignores letter case, a no-go file was read under another letter case `[P]`.
+- Check: one log line per consult records how many of its confirmed errors the consultant's report
+  also has; after five real consults, drop the second advisor if it added none of its own. Tool:
+  `tools/gemini-advisor/gemini_consult.sh` (refuses to run without a no-go file, with a no-go
+  entry that is not on disk, or with an unfilled role file; `-n` prints the folders and deny rules
+  and sends nothing); the README in that folder has the probes to repeat on another version.
+
 ## 7. Bookkeeping
 
 | artifact | purpose | updated by | format |
@@ -1219,6 +1243,7 @@ these: `git status --short`, then wait or stash.
 | hand-copied orientation | a capped file runs over its cap unnoticed until the next sweep | one orientation script that also checks caps | R-loop-16 |
 | report never written | a consultant hits its limit with sources unread and no report | report file first, report-type guard notices, higher limit | R-loop-17 |
 | re-reading a closed lane | a late notice makes the coordinator read a finished agent's output | check activity since the closing time in one call | R-loop-18 |
+| empty second opinion | an outside advisor run in its CLI's read-only mode ends at the first refused call, with no reply | deny rules that return an error; a launch script that sets them | R-loop-19 |
 
 ## 14. Governance of the playbook itself
 

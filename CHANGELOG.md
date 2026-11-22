@@ -146,3 +146,24 @@ From a third independent review of 0.6.1's resume-prompt code.
 - Docs: the starter kit's checklist after a compaction takes 7 to 9 tool calls, more when a
   watcher or the timer has to be started again (the texts said 7 or 8). The default of 10 for
   `resumeSkipAfterToolCalls` stays; raise it if your routine is longer.
+
+## 2026-11-22: a second advisor from another vendor
+
+- PLAYBOOK.md: R-loop-19. Where an error is costly, a model from another vendor reads the
+  consultant's brief in parallel. Neither advisor sees the other's report, and the second one
+  approves nothing. One new row in the failure-mode catalogue. 145 rules.
+- `tools/gemini-advisor/`: `gemini_consult.sh` runs Gemini through the Antigravity plugin's
+  `agy-delegate` under deny rules (no writes, edits, shell commands, URL fetches or MCP tools, no
+  path of a no-go file, also through a link). It refuses to run when a no-go entry is not on disk
+  under its exact spelling. It saves the reply as a report file and prints one line with the
+  seconds, the tokens and the tools the run called. With `role-template.md` and a README that says
+  what was tested and gives the probes to repeat on another version.
+- Tested with the plugin 0.31.1 and `agy` 1.5.14 on made-up projects: four runs with planted
+  errors (all found) and probes of each deny rule, for the model and for a sub-agent. Web search
+  and sub-agents cannot be switched off in that version. An earlier version of the script is in
+  use on one real project; whether it finds errors the consultant misses there is not measured.
+- A limit found in those probes: a deny rule holds for a path's spelling on disk only. On a volume
+  that ignores letter case (the macOS default), Gemini read both no-go files when the brief named
+  them in another letter case. What must stay private in any case belongs outside the folders the
+  advisor is given; the README says so.
+- Tests: 61 for the tools; the 30 new ones run offline with a stand-in for `agy-delegate`.

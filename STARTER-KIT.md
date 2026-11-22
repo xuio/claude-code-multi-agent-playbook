@@ -422,6 +422,10 @@ report file and not for a HANDOFF block and a commit:
 "agent_types": {"consultant": {"limit": 200000, "wrapup_margin": 30000, "deliverable": "report"}}
 ```
 
+A second advisor from another vendor (R-loop-19) is not an agent type. The coordinator starts
+`tools/gemini-advisor/gemini_consult.sh` from Bash with the consultant's brief; its role file is
+made from `tools/gemini-advisor/role-template.md`.
+
 Check the exact model ids your account serves: an alias may map to an older model
 generation. Byte budget: ~10 kB for the engineer definition.
 
