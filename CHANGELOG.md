@@ -167,3 +167,15 @@ From a third independent review of 0.6.1's resume-prompt code.
   them in another letter case. What must stay private in any case belongs outside the folders the
   advisor is given; the README says so.
 - Tests: 61 for the tools; the 30 new ones run offline with a stand-in for `agy-delegate`.
+
+## 2026-11-26: self-compact 0.7.0, a reminder point per chat
+
+- `plugins/self-compact/` 0.7.0: `remindAtTokens` was one value for every chat. A chat can now
+  have its own reminder point, which replaces the option in that chat only: the command
+  `/compact-reminder [tokens | off | on | default]` for the person (10k tokens or more), and the tool
+  `compaction_reminder` for Claude (main agent only; refused like any other tool while a
+  compaction request waits). The value is kept in the plugin's store under the session id, so
+  it comes back when the chat is resumed; entries of chats not used for 180 days are removed.
+  A chat that sets no value behaves as before.
+- Tests: 104 for the plugin, 26 of them new. The new command and tool have only run in the test
+  engine.
