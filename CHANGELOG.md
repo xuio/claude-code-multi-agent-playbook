@@ -179,3 +179,25 @@ From a third independent review of 0.6.1's resume-prompt code.
   A chat that sets no value behaves as before.
 - Tests: 104 for the plugin, 26 of them new. The new command and tool have only run in the test
   engine.
+
+## 2026-12-02: self-compact 0.7.1, the reply comes before the compaction
+
+- `plugins/self-compact/` 0.7.1: a turn that a person's message started could end with the
+  answer saved to a file, a compaction request and one line of text, so the person got no
+  answer and the chat waited (seen in use in two chats; in one, three of four compactions).
+  The plugin's texts said "call request_compaction as the last action" and "end your turn with
+  one short line", and nowhere that the reply comes first. Now every text that asks for a
+  compaction says it: the reminder note, the tool's description and answer, the refusal of
+  further tool calls and the note beside a later prompt.
+- New option `askForReply` (on by default), a safety net: when such a turn ends with a request,
+  no `resume` and no text block of 200 characters or more, the plugin does not compact yet. It
+  sends one prompt that quotes the person's message and asks for the reply, and compacts when
+  that turn ends. Asked once per request; if the prompt is dropped or starts no turn within 60
+  seconds, the compaction runs anyway. Not asked: a request with `resume`, a stopped turn, a
+  turn the plugin had to end, the plugin's own compaction, and turns that a notification, a
+  schedule, another session, a plugin or a slash command started.
+- Two new log lines say why a turn was not asked: which kind of prompt started it, or how many
+  characters of text it wrote.
+- Tests: 120 for the plugin, 16 of them new; each new test fails against the 0.7.0 source. Not
+  tested: the path where the plugin's own prompt fails with an error (the test engine cannot
+  make a prompt fail). The reply check has only run in the test engine.
