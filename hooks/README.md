@@ -16,7 +16,7 @@ a plugin ([Install as a plugin](#install-as-a-plugin)).
 | `*.example.json` | Example configs | |
 | `hooks.json`, `plugin-run.sh`, `../bin/context-guard-ctl` | The same hooks packaged as the plugin `playbook-hooks` | |
 | `../agents/` | The plugin's three agent types: `lane`, `reviewer`, `reader` ([Agent types of the plugin](#agent-types-of-the-plugin)) | |
-| `tests/` | `python3 -m unittest discover -s hooks/tests` (133 tests) | |
+| `tests/` | `python3 -m unittest discover -s hooks/tests` (137 tests) | |
 
 ## Install
 
@@ -262,7 +262,7 @@ to the config file's folder. All keys are optional.
 | `coordinator_lane_alerts` | true | The coordinator gets one line per lane that passed its limit or reached its hard stop. |
 | `successor_check` | true | Check a `SendMessage` to an agent that has ended its turn. |
 | `successor_idle_s` | 300 | The check refuses when the agent has been idle longer than this. |
-| `successor_resend_s` | 900 | The same message sent again within this time passes. |
+| `successor_resend_s` | 900 | The same message sent again within this time passes; a different message is refused again. |
 | `long_wait_min` | 45 | Background-job notice: hand over a job longer than this many minutes. |
 | `long_wait_min_high` | 15 | The same, once the agent's context is at `long_wait_ctx`. |
 | `long_wait_ctx` | 100000 | The context from which `long_wait_min_high` applies. |
@@ -465,12 +465,14 @@ such a message in PreToolUse.
   that apply:
 
 ```
-[context-guard] agent "Port the parser" (a1b2c3d4) has ended its turn (idle 12 min, the 5-minute prompt cache is gone). A message wakes it and its whole context of 141k is written to the cache again. A new phase, a review-fix round, a resume after a pause or a GO after a machine wait goes to a fresh agent started from this one's notes. Send this message again only if it is a ruling or a result the agent asked for and it needs about 5 requests or fewer; the second send passes.
+[context-guard] agent "Port the parser" (a1b2c3d4) has ended its turn (idle 12 min, the 5-minute prompt cache is gone). A message wakes it and its whole context of 141k is written to the cache again. A new phase, a review-fix round, a resume after a pause or a GO after a machine wait goes to a fresh agent started from this one's notes. Send this message again, with the same text, only if it is a ruling or a result the agent asked for and it needs about 5 requests or fewer; that second send passes, a changed text is refused again.
 ```
 
-- **The second send passes.** The guard refuses a message once. The same message sent again
-  within `successor_resend_s` (900 s) passes. This is for a ruling or a result the agent asked
-  for.
+- **The same message sent again passes.** The guard refuses a message once. The same message
+  sent again within `successor_resend_s` (900 s) passes. This is for a ruling or a result the
+  agent asked for. A message with another text is refused like a first one, and then it is the
+  one that passes when sent again. "The same" means the same text; line breaks and spacing do
+  not count. The guard keeps a hash of the refused text, not the text.
 - **Off**: `"successor_check": false`.
 - **Limits.** The guard finds the target by agent id, in `to` or `recipient` of the tool input.
   A message addressed by a name is not checked. Agent types in `skip_agent_types` are not
@@ -602,7 +604,9 @@ a long session:
   compaction. These have run only under the tests and from the command line. One short live
   session in December 2026 covered the plugin's agent types, built-in mode, the limits line at
   an agent's start, the successor check, the unit cap and `context-guard-ctl check`; it found
-  the defect that 0.3.1 fixes, and a second short session confirmed the fix.
+  the defect that 0.3.1 fixes, and a second short session confirmed the fix. A third short
+  session showed that after a refusal any message to that agent passed; 0.3.3 lets only the
+  refused message pass. That change has run only under the tests.
 
 Please open an issue when something breaks: the hook contract (field names in the hook input) is the part most likely
 to change between Claude Code releases. It was checked against the hooks reference at

@@ -14,7 +14,8 @@ PreToolUse (all tools, matcher "*"):
     a raised limit or a fallen context lifts it at the next call.
   - successor check (main session, SendMessage): denies once a message to an agent that has ended
     its turn when waking it costs much: idle past the prompt cache, context past its wrap-up
-    point, or it has given its final report. The second send passes.
+    point, or it has given its final report. The same message sent again passes; a different
+    message is refused like a first one.
   - unit cap: a launch whose prompt names "UNIT: <name>" counts as a lane of that deliverable;
     past `unit_lane_cap` lanes (plus what the coordinator added) the launch is denied until the
     user agrees to more.
@@ -91,7 +92,7 @@ DEFAULTS = {
     "coordinator_lane_alerts": True,    # main session: one line per lane past its limit / at its hard stop
     "successor_check": True,            # main session: SendMessage to a finished agent, see successor_pre()
     "successor_idle_s": 300,            # ... refused when the agent has been idle longer than this
-    "successor_resend_s": 900,          # ... a second send within this time passes
+    "successor_resend_s": 900,          # ... the same message sent again within this time passes
     "long_wait_min": 45,                # background-job notice: hand over a job longer than this (minutes)
     "long_wait_min_high": 15,           # ... and this, once the agent's context is at long_wait_ctx
     "long_wait_ctx": 100_000,
@@ -179,8 +180,8 @@ START_CAP = "; no call above {s} s"
 SUCCESSOR = ("[context-guard] agent {name} has ended its turn ({facts}). A message wakes it and its whole "
              "context{size} is written to the cache again. A new phase, a review-fix round, a resume after a "
              "pause or a GO after a machine wait goes to a fresh agent started from this one's notes. Send this "
-             "message again only if it is a ruling or a result the agent asked for and it needs about 5 "
-             "requests or fewer; the second send passes.")
+             "message again, with the same text, only if it is a ruling or a result the agent asked for and "
+             "it needs about 5 requests or fewer; that second send passes, a changed text is refused again.")
 FACT_IDLE = "idle {m} min, the 5-minute prompt cache is gone"
 FACT_CTX = "context {k}k, past its {w}k wrap-up point"
 FACT_FINAL = "it has given its final report"
@@ -743,10 +744,26 @@ def subagent_stop(inp: dict, a: SimpleNamespace, cfg: dict, now: float) -> None:
     update_state(state_path(inp, a, cfg), change)
 
 
+def message_key(ti) -> str:
+    """A short hash of what a SendMessage call sends: its text with runs of whitespace collapsed, a
+    structured message as sorted JSON. A call without a message has a key of its own."""
+    import hashlib
+    m = None
+    if isinstance(ti, dict):
+        m = ti.get("message") if ti.get("message") is not None else ti.get("content")
+    if not isinstance(m, str):
+        try:
+            m = json.dumps(m, sort_keys=True, ensure_ascii=False)
+        except (TypeError, ValueError):
+            m = repr(m)
+    return hashlib.sha256(" ".join(m.split()).encode("utf-8", "replace")).hexdigest()[:16]
+
+
 def successor_pre(inp: dict, a: SimpleNamespace, cfg: dict, now: float):
-    """PreToolUse, main session, SendMessage: (stdout, log record) refusing, once, a message to an agent
-    that has ended its turn when waking it costs much (idle past the prompt cache, context past its
-    wrap-up point, or its final report given); ('', None) otherwise. The second send passes."""
+    """PreToolUse, main session, SendMessage: (stdout, log record) refusing a message to an agent that
+    has ended its turn when waking it costs much (idle past the prompt cache, context past its wrap-up
+    point, or its final report given); ('', None) otherwise. The same message sent again within
+    `successor_resend_s` passes; a different message is refused like a first one."""
     if inp.get("agent_id") or not is_send(inp.get("tool_name")) or not cfg["successor_check"]:
         return "", None
     ti = inp.get("tool_input")
@@ -775,15 +792,19 @@ def successor_pre(inp: dict, a: SimpleNamespace, cfg: dict, now: float):
         facts.append(FACT_FINAL)
     if not facts:
         return "", None
-    marker = sp[:-len(".json")] + ".sm"
+    marker = sp[:-len(".json")] + ".sm"       # holds the key of the message that was refused last
+    key = message_key(ti)
     try:
         if now - os.path.getmtime(marker) < cfg["successor_resend_s"]:
-            os.remove(marker)
-            return "", None                   # the second send: passes
-    except OSError:
+            with open(marker) as f:
+                same = f.read().strip() == key
+            if same:
+                os.remove(marker)
+                return "", None               # the same message again: passes
+    except (OSError, ValueError):             # no marker, or one that is not text: a first send
         pass
-    with open(marker, "a"):
-        pass
+    with open(marker, "w") as f:              # a first or a different message: refused, and remembered
+        f.write(key)
     os.utime(marker, (now, now))
     name = lane_name(inp.get("transcript_path") or "", target, atype)
     text = SUCCESSOR.format(name=name, facts="; ".join(facts),

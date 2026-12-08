@@ -374,9 +374,12 @@ class TestSuccessor(unittest.TestCase):
             st.update(stopped=self.NOW - stopped_ago, final=final)
         cg.write_state(os.path.join(self.tmp, "sess_%s.json" % aid), st)
 
-    def send(self, to=AID, now=None, cfg=None, key="to"):
+    def send(self, to=AID, now=None, cfg=None, key="to", message="go on", field="message"):
+        ti = {key: to}
+        if field:
+            ti[field] = message
         inp = {"hook_event_name": "PreToolUse", "session_id": "sess", "transcript_path": "/nonexistent.jsonl",
-               "tool_name": "SendMessage", "tool_input": {key: to, "message": "go on"}}
+               "tool_name": "SendMessage", "tool_input": ti}
         out, rec = cg.successor_pre(inp, self.a, cfg or self.cfg, now or self.NOW)
         if out:
             self.assertEqual(rec["deny"], "successor")
@@ -395,10 +398,54 @@ class TestSuccessor(unittest.TestCase):
         self.assertTrue(r.startswith('[context-guard] agent "%s" (%s) has ended its turn (idle 10 min, the '
                                      '5-minute prompt cache is gone)' % (LANE, AID[:8])), r)
         self.assertIn("its whole context of 100k is written to the cache again", r)
-        self.assertIn("the second send passes.", r)
+        self.assertIn("Send this message again, with the same text, only if", r)
+        self.assertIn("that second send passes, a changed text is refused again.", r)
         self.assertEqual(self.send(now=self.NOW + 30), "")
         self.assertNotEqual(self.send(now=self.NOW + 60), "")           # a later, new message: asked again
         self.assertNotEqual(self.send(key="recipient", now=self.NOW + 2000), "")
+
+    def test_only_the_same_message_passes(self):
+        self.agent(stopped_ago=60, ctx=20_000, final=True)
+        self.assertNotEqual(self.send(message="ruling: keep the old name"), "")
+        self.assertNotEqual(self.send(message="start phase 2", now=self.NOW + 30), "")   # another text
+        self.assertNotEqual(self.send(message="ruling: keep the old name", now=self.NOW + 40), "")
+        self.assertEqual(self.send(message="ruling: keep the old name", now=self.NOW + 50), "")
+        self.assertNotEqual(self.send(message="start phase 2", now=self.NOW + 60), "")   # the pass is used up
+        self.assertEqual(self.send(message="start phase 2", now=self.NOW + 70), "")
+
+    def test_same_message_is_the_text_not_its_spacing(self):
+        self.agent(stopped_ago=600)
+        self.assertNotEqual(self.send(message="the result:\n  42 passed"), "")
+        self.assertEqual(self.send(message=" the result: 42 passed\n", now=self.NOW + 10), "")
+        self.assertNotEqual(self.send(message="the result: 42 passed", now=self.NOW + 20), "")
+        self.assertNotEqual(self.send(message="The result: 43 passed", now=self.NOW + 30), "")
+
+    def test_resend_window_and_other_message_shapes(self):
+        self.agent(stopped_ago=600)
+        self.assertNotEqual(self.send(), "")
+        self.assertNotEqual(self.send(now=self.NOW + 901), "")          # too late: a first send again
+        self.assertEqual(self.send(now=self.NOW + 910), "")
+        self.assertNotEqual(self.send(field="content", now=self.NOW + 920), "")
+        self.assertEqual(self.send(field="content", now=self.NOW + 930), "")   # the older field name
+        self.assertNotEqual(self.send(message={"type": "shutdown_request", "reason": "done"},
+                                      now=self.NOW + 940), "")
+        self.assertNotEqual(self.send(message={"type": "shutdown_request", "reason": "other"},
+                                      now=self.NOW + 950), "")
+        self.assertEqual(self.send(message={"reason": "other", "type": "shutdown_request"},
+                                   now=self.NOW + 960), "")
+        self.assertNotEqual(self.send(field=None, now=self.NOW + 970), "")     # no message at all
+        self.assertNotEqual(self.send(message="", now=self.NOW + 980), "")
+        self.assertEqual(self.send(message="", now=self.NOW + 990), "")
+
+    def test_marker_of_an_older_version_does_not_pass(self):
+        self.agent(stopped_ago=600)
+        marker = os.path.join(self.tmp, "sess_%s.sm" % AID)
+        with open(marker, "w"):
+            pass                                                        # up to 0.3.2: an empty file
+        os.utime(marker, (self.NOW - 60, self.NOW - 60))
+        self.assertNotEqual(self.send(), "")
+        self.assertEqual(self.send(now=self.NOW + 10), "")
+        self.assertFalse(os.path.exists(marker))
 
     def test_fresh_stop_below_wrapup_passes_past_it_denies(self):
         self.agent(stopped_ago=60, ctx=120_000)

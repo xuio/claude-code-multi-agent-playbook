@@ -240,3 +240,16 @@ From a third independent review of 0.6.1's resume-prompt code.
 - The 0.3.1 fix was confirmed in a live session: a second message to a lane that had been woken
   after its final report was refused.
 - 133 tests.
+
+## 2026-12-08: playbook-hooks 0.3.3, only the same message passes on the second send
+
+- Successor check: after a refusal, only the same message passes when it is sent again within
+  `successor_resend_s`. Since 0.3.0 the guard remembered the refusal per agent, not per message,
+  so any message to that agent passed for 15 minutes, also a different one that had never been
+  refused. Now the guard keeps a hash of the refused text. A message with another text is
+  refused like a first one and then is the one that passes. Line breaks and spacing do not
+  count as a difference. Found in a live session: a refused message was not sent again, and a
+  different message five minutes later woke the agent without a check.
+- The refusal says so: "Send this message again, with the same text, only if ...; that second
+  send passes, a changed text is refused again."
+- 137 tests.
