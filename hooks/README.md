@@ -7,15 +7,16 @@ a plugin ([Install as a plugin](#install-as-a-plugin)).
 
 | File | What it does | Playbook rule |
 |---|---|---|
-| `context_guard.py` | Tells each agent how full its context is (agents cannot see that themselves) and when to wrap up; refuses the tool calls of a lane far past its limit; tells the coordinator which lanes are over; denies foreground waits that outlive the prompt cache; reminds about slow calls and background jobs | R-ctx-3, R-wait-1, R-ho-1, R-loop-6 |
-| `context_guard_ctl.py` | The coordinator's command to raise or lower a limit at run time: for all lanes, one agent type, one agent, or its own compaction point, with an optional expiry | R-ctx-3 |
+| `context_guard.py` | Tells each agent how full its context is (agents cannot see that themselves) and when to wrap up; refuses the tool calls of a lane far past its limit; tells the coordinator which lanes are over; denies foreground waits that outlive the prompt cache; reminds about slow calls and background jobs; refuses once a message that would wake a finished agent at a high price; caps the lanes per deliverable | R-ctx-3, R-wait-1, R-ho-1, R-loop-6 |
+| `context_guard_ctl.py` | The coordinator's command to raise or lower a limit at run time: for all lanes, one agent type, one agent, or its own compaction point, with an optional expiry. Also checks the setup before a fan-out and lifts a unit's lane cap | R-ctx-3 |
 | `compaction_log.py` | Logs one line per compaction (manual or automatic), so you can count how often the automatic one still fires | R-ctx-3 |
 | `bash_guard.py` | Rejects `cd`/`pushd` and the commands you list (for example heavy builds that belong on a build host) | R-safe-8 |
 | `after-compaction.example.txt` | Text a `SessionStart` hook prints after every compaction, so the coordinator re-reads its rules digest before it acts | R-loop-6, R-book-3 |
 | `settings.example.json` | The hook entries for `.claude/settings.json` | |
 | `*.example.json` | Example configs | |
 | `hooks.json`, `plugin-run.sh`, `../bin/context-guard-ctl` | The same hooks packaged as the plugin `playbook-hooks` | |
-| `tests/` | `python3 -m unittest discover -s hooks/tests` (100 tests) | |
+| `../agents/` | The plugin's three agent types: `lane`, `reviewer`, `reader` ([Agent types of the plugin](#agent-types-of-the-plugin)) | |
+| `tests/` | `python3 -m unittest discover -s hooks/tests` (132 tests) | |
 
 ## Install
 
@@ -33,7 +34,10 @@ cp "$PB"/hooks/after-compaction.example.txt .claude/hooks/after-compaction.txt
 Then:
 
 1. Merge the `hooks` block of `settings.example.json` into `.claude/settings.json` (shared with
-   the team) or `.claude/settings.local.json` (only you).
+   the team) or `.claude/settings.local.json` (only you). It registers the context guard for four
+   events: `PreToolUse`, `PostToolUse`, `SubagentStart` and `SubagentStop`. An older install
+   that has only the first two must add the other two, or the [successor
+   check](#successor-check-a-message-to-a-finished-agent) has nothing to go on.
 2. Edit the three files you copied without the `.example` part: the limits per agent type, the
    blocked commands (the two in the example are placeholders), and the reminder text (it names
    files such as `ops/rules-digest.md`; use your paths).
@@ -74,47 +78,101 @@ xuio/claude-code-multi-agent-playbook`. On a build without `--marketplace`:
 `/plugin marketplace add xuio/claude-code-multi-agent-playbook`, then
 `/plugin install playbook-hooks@claude-code-multi-agent-playbook`. Then start a new session.
 
-The plugin registers the hooks of `settings.example.json` for every session, and each of them
-acts only in a project that has opted in with a file in its `.claude/hooks/` folder:
+The plugin registers the hooks of `settings.example.json` for every session. It also ships three
+agent types ([Agent types of the plugin](#agent-types-of-the-plugin)). For the plugin's own agent
+types the context guard is on by default, in every project ([Built-in
+mode](#without-a-project-config-built-in-mode)). Everything else acts only in a project that has
+opted in with a file in its `.claude/hooks/` folder:
 
 | File in `<project>/.claude/hooks/` | What it switches on |
 |---|---|
-| `context_guard.json` | the context guard (before and after every tool call) and the compaction log |
+| `context_guard.json` | the context guard for every agent type and every tool call, and the compaction log |
 | `bash_guard.json` | the Bash guard |
 | `after-compaction.txt` | the reminder after a compaction |
 
 Copy them from the `*.example.*` files here and edit them; `{}` is a valid `context_guard.json`
 (all defaults). The files are looked up walking up from the project folder, so a session in a
 worktree below the project uses the project's files. In a project without them the hooks exit at
-once and print nothing.
+once and print nothing, except the context guard's built-in mode.
 
 - **The control command** is on the Bash tool's `PATH` as `context-guard-ctl`, with the same
   arguments as `context_guard_ctl.py`: `context-guard-ctl show`, `context-guard-ctl set --agent
   <id> --limit 200000 --for 90m --reason "..."`. It finds the project's config from the current
-  folder.
+  folder. Without a project config it works on the built-in mode's folder.
 - **Update**: `claude plugin marketplace update claude-code-multi-agent-playbook`, then
   `claude plugin update playbook-hooks@claude-code-multi-agent-playbook`, then start new
   sessions.
 - **Moving from copied scripts.** A hook that the project registers itself is left to the
   project: when a `"command"` line in the project's `.claude/settings.json` or
   `.claude/settings.local.json` names `context_guard.py`, `bash_guard.py`, `compaction_log.py` or
-  `after-compaction.txt`, the plugin does nothing for that hook there. So installing the plugin
-  changes nothing in a project that runs copied scripts, and nothing runs twice. Plugin hooks
-  load when a session starts, so keep the project's entries until its sessions were restarted;
-  then remove them, and the plugin takes over at the next tool call. The copied scripts can
-  then be deleted; the config files stay.
+  `after-compaction.txt`, the plugin does nothing for that hook there. This holds for the
+  built-in mode too. So installing the plugin changes nothing in a project that runs copied
+  scripts, and nothing runs twice. Plugin hooks load when a session starts, so keep the
+  project's entries until its sessions were restarted; then remove them, and the plugin takes
+  over at the next tool call. The copied scripts can then be deleted; the config files stay.
 - **A config in your home folder** (`~/.claude/hooks/context_guard.json`) is found from every
   project below it, because the lookup walks up. Put one there only if you want the guard in all
   of them.
 - **For maintainers**: installed copies update only when `version` in
-  `.claude-plugin/plugin.json` changes. Raise it with every change under `hooks/` or `bin/`.
+  `.claude-plugin/plugin.json` changes. Raise it with every change under `hooks/`, `bin/` or
+  `agents/`.
+
+### Agent types of the plugin
+
+The plugin ships three agent types in `agents/`. The Agent tool lists them as
+`playbook-hooks:<name>`. All three start without the project's `CLAUDE.md`
+(`omitClaudeMd: true`), so the launch prompt names the project's rules file and the brief.
+
+| Type | Model | Tools | What for |
+|---|---|---|---|
+| `playbook-hooks:lane` | opus | Bash, Read, Edit, Write, Grep, Glob | One deliverable in any project (code, a build, a data run, a document). Starts at about 10k tokens instead of the 45-60k of a general-purpose agent. The launch prompt names the rules file, the brief and a `UNIT:` line. |
+| `playbook-hooks:reviewer` | opus | Bash, Read, Grep, Glob | Read-only review of one piece of work against the brief and the rules; writes a findings report to a file. |
+| `playbook-hooks:reader` | haiku | Read, Grep, Glob, Bash | One narrow read-only job: summarize a log, extract numbers, check whether a run finished. Reports facts, does not judge. |
+
+Each type takes the [limit class](#limit-classes) of its name. If the Agent tool does not list
+them, run `/reload-plugins` or restart the session.
+
+### Without a project config: built-in mode
+
+In a project without `context_guard.json`, the plugin's context guard runs on its defaults for
+the plugin's own agent types. It acts on these calls only:
+
+- every tool call of a sub-agent of type `playbook-hooks:<name>`, plus its `SubagentStart` and
+  `SubagentStop`: all notices, the wait cap and the hard stop, as with a config;
+- the main session's launches (`Agent`, `Task`): the [unit cap](#unit-cap-lanes-per-deliverable)
+  counts lanes of the plugin's types only;
+- the main session's `SendMessage`: the [successor
+  check](#successor-check-a-message-to-a-finished-agent) for agents of the plugin's types only;
+- the main session's own notices (compaction point, lane alerts, unit notices, the notice after
+  a compaction), once it has launched an agent of a plugin type.
+
+Agents of other types (`general-purpose`, the project's own types) are left alone. The Bash guard,
+the reminder after a compaction and the compaction log stay off.
+
+**Its files.** The project's guard folder is
+`~/.cache/context-guard/projects/<name>/`, where `<name>` is the absolute project folder with
+every character other than a letter or a digit replaced by `-`. It holds the overrides file,
+the change log, the units file, the heartbeat of `context-guard-ctl check` and a log of every
+notice and denial (`context_guard.log.jsonl`; the log is on in this mode). The state files stay
+in `~/.cache/context-guard/`. The main session also writes
+`~/.cache/context-guard/sessions/<session id>.project` (one line: the project folder), so the
+control command finds the same guard folder.
+
+**Its limit.** The wrapper `plugin-run.sh` starts Python only for a call whose input names a
+plugin agent type, a launch, a `SendMessage` or the control command. Every other call ends in
+the shell, in a few milliseconds. So the main session's notices (compaction point, lane alerts,
+unit notices) come only on launch, message and control-command calls. A project config gives
+full coverage and covers every agent type: `{}` in `.claude/hooks/context_guard.json` is enough.
 
 ## context_guard.py
 
-One script, registered for two events.
+One script, registered for four events: `PreToolUse`, `PostToolUse`, `SubagentStart` and
+`SubagentStop`.
 
-**Before a tool call (PreToolUse).** Two checks. The hard stop for a lane that does not stop
-is described in [When a lane does not stop](#when-a-lane-does-not-stop). The other: a foreground Bash call with a `timeout` above 270 s is
+**Before a tool call (PreToolUse).** Four checks. The hard stop for a lane that does not stop
+is described in [When a lane does not stop](#when-a-lane-does-not-stop). The [successor
+check](#successor-check-a-message-to-a-finished-agent) and the [unit
+cap](#unit-cap-lanes-per-deliverable) have their own sections. The fourth: a foreground Bash call with a `timeout` above 270 s is
 denied, with the reason and what to do instead (a shorter timeout, or a background job polled in
 steps of at most 240 s). Why: the prompt cache lives 5 minutes. A call that waits longer makes
 the agent's next call write its whole context to the cache again, at 1.25 times the input price
@@ -134,8 +192,33 @@ when one of these is true:
 | coordinator | one of its lanes passed its limit, or reached its hard stop | the lane, its context and limit, and the command that raises the limit |
 | sub-agent | its limit was changed by the coordinator | the old and the new limit; this replaces the brief |
 | coordinator | context at `coordinator_compact_at` | compact at the next natural point, with a carry block |
+| coordinator | context fell below 60 % of its last value, and that value was at least 100k (a compaction) | the context after the compaction and before it; above about 60k, find what refilled it before going on |
+| coordinator | a launch reached `unit_warn_at` lanes of its unit, or the unit's cap, or named no unit | see [Unit cap](#unit-cap-lanes-per-deliverable) |
 | any | a tool call took longer than `slow_call_s` | the next call rewrites the whole context; keep foreground waits at 240 s |
-| sub-agent | it started a background job | poll in the foreground in steps of at most 240 s; for waits beyond about 45 minutes, hand off |
+| sub-agent | it started a background job | poll in the foreground in steps of at most 240 s; for a job longer than about `long_wait_min` minutes (45), or `long_wait_min_high` (15) once the context is at `long_wait_ctx` (100k), update the HANDOFF, stop its own waiters, tell the coordinator and end |
+
+**When a sub-agent starts (SubagentStart).** The guard tells the new agent its limits, before its
+first call:
+
+```
+[context-guard] limits for this agent: stop at 150k context, wrap-up from 130k. Notices will tell you when you get there. Waits: foreground polls of at most 240 s; no call above 270 s.
+```
+
+Nothing is printed when the agent's limit is 0 or its type is in `skip_agent_types`. The part
+"no call above 270 s" comes from `wait_cap_ms` and is left out when the cap is off.
+
+**When a sub-agent ends its turn (SubagentStop).** The guard records the time, and whether the
+last message was a final report: it starts with `Flags` or contains `HANDOFF ready`. It prints
+nothing. The successor check uses these records.
+
+**The waiting text.** The background-job notice names the point from which a job is handed over
+instead of waited for. A large context makes each idle 5 minutes more expensive, so the point is
+lower then. The agent's context is that of the current call, else the last one recorded.
+
+**The notice after a compaction.** In the main session, the notice comes once per fall: when the
+context drops below 60 % of its previous value and that value was at least 100k. A context that
+refills to more than about 60k soon after a compaction points at a long carry block or files read
+again.
 
 Each context notice is given once per agent and comes back only after the context fell again
 (a compaction) or the limit changed. The two reminders have cooldowns. When the same hook is
@@ -148,17 +231,19 @@ it handled, under a file lock, so parallel tool calls are covered too.
 Found in this order: `--config PATH`; the environment variable `CONTEXT_GUARD_CONFIG`; the first
 `.claude/hooks/context_guard.json` found walking up from `$CLAUDE_PROJECT_DIR` to the filesystem
 root (so a session in a worktree below the project finds the project's file); the file next to
-the script. `context_guard_ctl.py` looks the same way and also walks up from the current folder.
-With `--require-config` the guard does nothing at all when no file is found: a copy installed for
-all projects stays silent in a project that has not opted in. Relative paths in the config
-(`overrides_file`, `state_dir`, `log`) are relative to the config file's folder. All keys are
-optional.
+the script, if it exists. `context_guard_ctl.py` looks the same way and also walks up from the
+current folder; with `--project DIR` it walks up from that folder only. With `--require-config`
+the guard does nothing at all when no file is found: a copy installed for all projects stays
+silent in a project that has not opted in. With `--builtin` (what the plugin uses when no file is
+found) it runs on the defaults, see [Built-in mode](#without-a-project-config-built-in-mode).
+Relative paths in the config (`overrides_file`, `units_file`, `state_dir`, `log`) are relative
+to the config file's folder. All keys are optional.
 
 | Key | Default | Meaning |
 |---|---|---|
 | `lane_limit` | 150000 | Context limit of a sub-agent. 0 = no context notices for sub-agents. |
 | `wrapup_margin` | 20000 | The wrap-up notice comes this many tokens before the limit. |
-| `agent_types` | `{}` | Limits per agent type: `{"batch-worker": {"limit": 80000, "wrapup_margin": 10000}}`. `"deliverable": "report"` gives that type report wording: its notices ask it to write and finish its report file, not to update a HANDOFF block, commit or push. A read-only agent whose only output is a report has none of those, and without this it can reach its limit with the report unwritten. Overrides change its limits, never its wording. |
+| `agent_types` | `{}` | Limits per agent type: `{"batch-worker": {"limit": 80000, "wrapup_margin": 10000}}`, or a [limit class](#limit-classes): `{"batch-worker": {"class": "batch"}}`. `"deliverable": "report"` gives that type report wording: its notices ask it to write and finish its report file, not to update a HANDOFF block, commit or push. A read-only agent whose only output is a report has none of those, and without this it can reach its limit with the report unwritten. Overrides change its limits, never its wording. |
 | `skip_agent_types` | `[]` | Agent types the hook leaves alone. |
 | `coordinator_compact_at` | 180000 | Compaction notice for the main session. 0 = off. |
 | `overrides_file` | `context_guard.overrides.json` | The dynamic layer, see below. |
@@ -169,14 +254,61 @@ optional.
 | `rearm_margin` | 10000 | A notice comes back after the context fell this far below its point. |
 | `notes_hint` | `your notes file` | How the notices name the place of the HANDOFF block. Not used for report types. |
 | `state_dir` | `~/.cache/context-guard` | One small state file per (session, agent). Files older than 7 days are removed when the guard next gives a notice. |
-| `log` | off | A JSON-lines file with one line per notice and denial. |
+| `log` | off | A JSON-lines file with one line per notice and denial. On in built-in mode, in the guard folder. |
 | `stop_repeat_every` | 10000 | Past its limit, the stop notice comes again each time the context grew this much. 0 = once only. |
 | `hard_stop_margin` | 20000 | From limit + this, the lane gets its grace calls and then every tool call is refused. 0 = no hard stop. |
 | `hard_stop_grace_calls` | 10 | Tool calls a lane still has after reaching the hard stop (notes, commit, push, stopping its jobs). |
 | `coordinator_lane_alerts` | true | The coordinator gets one line per lane that passed its limit or reached its hard stop. |
+| `successor_check` | true | Check a `SendMessage` to an agent that has ended its turn. |
+| `successor_idle_s` | 300 | The check refuses when the agent has been idle longer than this. |
+| `successor_resend_s` | 900 | The same message sent again within this time passes. |
+| `long_wait_min` | 45 | Background-job notice: hand over a job longer than this many minutes. |
+| `long_wait_min_high` | 15 | The same, once the agent's context is at `long_wait_ctx`. |
+| `long_wait_ctx` | 100000 | The context from which `long_wait_min_high` applies. |
+| `unit_lane_cap` | 5 | Lanes per unit before a launch is refused. 0 = no unit cap. |
+| `unit_warn_at` | 3 | The coordinator gets a notice at this lane of a unit. |
+| `units_file` | `context_guard.units.json` | The lane counts per unit. |
 
 The limits by workload (80k for many small tasks, 150k for a standard lane, 160k for long and
 complex work) and the reasons are in the playbook, R-ctx-3.
+
+### Limit classes
+
+A limit class holds the limit, the wrap-up point and the wording of one kind of work:
+
+| Class | Limit | Wrap-up point | Report |
+|---|---|---|---|
+| `lane` | `lane_limit` (150k) | limit minus `wrapup_margin` (130k) | no |
+| `reviewer` | `lane_limit` (150k) | limit minus `wrapup_margin` (130k) | yes |
+| `reader` | 100k | 85k | yes |
+| `batch` | 80k | 65k | no |
+| `long` | 160k | 140k | no |
+| `consultant` | 200k | 170k | yes |
+
+"Report" means `"deliverable": "report"`: the notices ask for the report file, not for a HANDOFF
+block and a commit. `batch` is for many short, similar tasks; `long` for work that must hold much
+context at once.
+
+- **A project's agent type** takes a class with `"class"` in its `agent_types` entry:
+  `{"batch-worker": {"class": "batch"}}`.
+- **The plugin's types** take the class of their name: `playbook-hooks:lane` is a `lane`,
+  `playbook-hooks:reviewer` a `reviewer`, `playbook-hooks:reader` a `reader`.
+- **A key in the type's own entry wins** over its class: `{"reviewer-x": {"class": "reviewer",
+  "limit": 120000}}` is a reviewer with a 120k limit. A key the class leaves out comes from
+  `lane_limit` and `wrapup_margin`.
+- A type without a class behaves as before.
+- `context-guard-ctl show` prints the table in force, with the types of the config that map to
+  each class:
+
+```
+  classes:
+    lane        limit 150k, wrap-up from 130k; types: playbook-hooks:lane
+    reviewer    limit 150k, wrap-up from 130k, deliverable report; types: playbook-hooks:reviewer
+    reader      limit 100k, wrap-up from 85k, deliverable report; types: playbook-hooks:reader
+    batch       limit 80k, wrap-up from 65k
+    long        limit 160k, wrap-up from 140k
+    consultant  limit 200k, wrap-up from 170k, deliverable report
+```
 
 ### Changing limits while agents run: `context_guard_ctl.py`
 
@@ -207,8 +339,22 @@ python3 .claude/hooks/context_guard_ctl.py clear --agent <agent id>
 - **More fields**: `--wrapup N` (wrap-up point, default limit minus the margin), `--note N` (an
   extra early notice that only asks for an updated HANDOFF block), `--label` and `--reason` (for
   the log).
-- The command writes only `context_guard.overrides.json` (atomically) and appends every change
-  to `context_guard.changes.jsonl` beside it: time, action, scope, and the old and the new entry
+- **A raise needs `--reason`.** A limit above the base value of its scope is refused without
+  one. The base value is the type's limit for `--type`, the lane limit for `--agent` and
+  `--default`, and `coordinator_compact_at` for `--coordinator`. Above 200k the command still
+  sets the limit and prints one more line:
+  `Above 200k: get the user's word first and name it in --reason.`
+- **Without a project config** the command works on the [built-in
+  mode's](#without-a-project-config-built-in-mode) guard folder. The project folder is
+  `--project DIR`, else the one the session recorded in
+  `~/.cache/context-guard/sessions/$CLAUDE_CODE_SESSION_ID.project`, else
+  `$CLAUDE_PROJECT_DIR`, else the current folder. `show` says which mode and which folder.
+- **Units**: `units` lists each unit with its lane count, its cap and its last launch.
+  `unit NAME --more N --reason "..."` lets N more lanes through; `unit NAME --reset --reason
+  "..."` counts the unit's lanes from 0 again. Both need `--reason` and go into the change log.
+  See [Unit cap](#unit-cap-lanes-per-deliverable).
+- The command writes only `context_guard.overrides.json` and the units file (atomically) and
+  appends every change to `context_guard.changes.jsonl` beside them: time, action, scope, and the old and the new entry
   with reason and expiry. That file is the record R-ctx-3 asks for. The base config is never
   edited.
 - `tools/agent_scan.py --config .claude/hooks/context_guard.json` reads the same two files, so
@@ -216,6 +362,42 @@ python3 .claude/hooks/context_guard_ctl.py clear --agent <agent id>
 
 The coordinator runs these commands itself. Put the three lines it needs into your rules digest
 (see `STARTER-KIT.md`, section 2).
+
+### Before the first fan-out: `context-guard-ctl check`
+
+The coordinator runs `context-guard-ctl check` once per session, before it launches its first
+lanes. It prints one item per line, each starting with `OK`, `WARN` or `FAIL`, and always exits 0.
+In a fresh project without a config:
+
+```
+OK mode: built-in, no project config: project ~/src/<project>, guard folder ~/.cache/context-guard/projects/<name>
+OK hooks live in this session (the guard fired 0 s ago)
+OK the guard script answers (a test call with a 400 s wait was refused)
+OK agent type playbook-hooks:lane: model opus, tools Bash, Read, Edit, Write, Grep, Glob
+OK agent type playbook-hooks:reader: model haiku, tools Read, Grep, Glob, Bash
+OK agent type playbook-hooks:reviewer: model opus, tools Bash, Read, Grep, Glob
+OK project agent types: none
+OK user agent types: none
+OK If the Agent tool does not list a type, run /reload-plugins or restart the session.
+OK base config (built-in defaults)
+...
+OK units: none
+```
+
+- **mode**: the project config in use, or built-in mode with the project and guard folders.
+- **hooks live**: the guard writes a heartbeat when a Bash call runs the control command. `OK`
+  if it is at most 120 s old. Else `FAIL the guard hook did not fire for this call: the plugin
+  is not loaded in this session (run /reload-plugins or restart), or the project runs an older
+  copied script`. Run from a plain shell, outside a session, this line is always `FAIL`.
+- **script answers**: a test call of `plugin-run.sh guard` (a `playbook-hooks:lane` with a 400 s
+  Bash wait) must be refused. `WARN` when `plugin-run.sh` is not beside the script (copied
+  scripts) or the config turns the wait cap off.
+- **agent types**: the plugin's types with the `model` and `tools` of each file (`WARN no agents
+  folder` when there is none), then the types in `<project>/.claude/agents/` and
+  `~/.claude/agents/`.
+- **classes and overrides**: the same lines as `show`.
+- **units**: each unit with its lane count, its cap and its last launch, or `none`. `WARN` for a
+  unit at its cap.
 
 ### When a lane does not stop
 
@@ -265,6 +447,64 @@ is `context-guard-ctl`):
 PreToolUse entry needs the matcher `*`. If you installed it with `Bash|.*_Bash`, move the context
 guard into its own PreToolUse entry with `"matcher": "*"`, as in `settings.example.json`; the Bash
 guard keeps its Bash matcher. With the old matcher only Bash calls are refused.
+
+### Successor check: a message to a finished agent
+
+A `SendMessage` from the coordinator to an agent that has ended its turn wakes that agent, and
+its whole context is written to the cache again. A new phase, a review-fix round or a resume
+after a pause is cheaper in a fresh agent started from the old one's notes. So the guard checks
+such a message in PreToolUse.
+
+- **Finished** means: the agent's last `SubagentStop` came after its last tool call and after its
+  last `SubagentStart`. A message to a running agent queues at no extra cost and always passes.
+- **Refused** when the agent is finished and one of these holds: it has been idle longer than
+  `successor_idle_s` (300 s, the prompt cache is gone); its context is at or past its wrap-up
+  point; its last message was its final report (it starts with `Flags` or contains `HANDOFF
+  ready`). The reason names the facts that apply:
+
+```
+[context-guard] agent "Port the parser" (a1b2c3d4) has ended its turn (idle 12 min, the 5-minute prompt cache is gone). A message wakes it and its whole context of 141k is written to the cache again. A new phase, a review-fix round, a resume after a pause or a GO after a machine wait goes to a fresh agent started from this one's notes. Send this message again only if it is a ruling or a result the agent asked for and it needs about 5 requests or fewer; the second send passes.
+```
+
+- **The second send passes.** The guard refuses a message once. The same message sent again
+  within `successor_resend_s` (900 s) passes. This is for a ruling or a result the agent asked
+  for.
+- **Off**: `"successor_check": false`.
+- **Limits.** The guard finds the target by agent id, in `to` or `recipient` of the tool input.
+  A message addressed by a name is not checked. Agent types in `skip_agent_types` are not
+  checked. In built-in mode only agents of the plugin's types are checked. A project that runs
+  copied scripts must also register `SubagentStart` and `SubagentStop` (see
+  `settings.example.json`); without them no agent counts as finished.
+
+### Unit cap: lanes per deliverable
+
+A deliverable that takes lane after lane without shipping costs more with each lane. The guard
+counts the lanes per deliverable and stops the count at a cap, so the user decides on more.
+
+- **The unit.** The launch prompt names its deliverable in a line `UNIT: <name>` (letters,
+  digits, `_`, `.`, `-`, `/`, at most 64 characters). The first such line counts.
+- **Which launches count**: a launch (`Agent` or `Task`) of a type that is not in
+  `skip_agent_types` and not a report type. Reviewers, readers and consultants do not count. A
+  launch without a `subagent_type` counts only with a project config. In built-in mode only the
+  plugin's types count, so in practice `playbook-hooks:lane`. A second run of the hook for one
+  tool call counts once.
+- **The notices** (main session, after the launch): at lane `unit_warn_at` (3)
+  `unit "<name>": lane 3 of 5 without a stop. Write one line on what blocks and cut the slice
+  before the next one.`; at the cap `unit "<name>": lane 5 of 5. The next launch for this unit
+  is refused; report to the user first.` A counting launch with no `UNIT:` line gets, once per
+  session, a notice that its lanes are not counted.
+- **The refusal.** Once a unit has had its cap of lanes (`unit_lane_cap`, 5), the next launch
+  for it is refused:
+
+```
+[context-guard] unit "parser" has had 5 lanes (cap 5): no further lane. Stop and report to the user: what ships now, what blocks, what the rest costs. After the user's word: context-guard-ctl unit parser --more 2 --reason "..."
+```
+
+- **Lifting it**: `context-guard-ctl unit NAME --more N --reason "..."` raises the unit's cap by
+  N; `--reset` counts from 0 again. `context-guard-ctl units` lists the units. A unit not
+  launched for 30 days is dropped.
+- **Its file**: `units_file` (`context_guard.units.json`) beside the config, or in the guard
+  folder in built-in mode. `"unit_lane_cap": 0` turns the cap off.
 
 ### Other flags
 
@@ -317,13 +557,15 @@ started it: the user, the automatic one, or the `self-compact` plugin in
 
 - **They fail open.** A missing or broken config, an unreadable transcript, a command the parser
   does not understand, a missing script: the tool call goes through, with no notice. The only
-  blocks are the three described above (the wait cap, the hard stop, the Bash guard). The command lines in `settings.example.json` are written
+  blocks are the five described above (the wait cap, the hard stop, the successor check, the
+  unit cap, the Bash guard). The command lines in `settings.example.json` are written
   so that a deleted script blocks nothing either.
 - **Cost.** One short Python process per hook and tool call, 20 to 50 ms on a laptop; the
   context guard now runs twice per call (before and after). After a call it reads only the end of
   the transcript (256 KB, 2 MB at most) and rewrites its small state file; before a call it reads
   the state file only. The coordinator's scan of its lanes runs at most every 30 s and opens only
-  the files of its own session written in the last 15 minutes.
+  the files of its own session written in the last 15 minutes. In built-in mode a call that
+  involves no plugin agent type ends in the shell without starting Python.
 - **What the guard reads.** Token counts and timestamps from the transcript of the agent that
   made the call. It never prints or stores transcript content.
 - **Shell.** The command lines use a POSIX shell and `python3`. On Windows, run them through
@@ -352,7 +594,10 @@ a long session:
   `compaction_log.py`. These have run only under the tests, not in a session yet;
 - the plugin packaging (`hooks.json`, `plugin-run.sh`, `bin/context-guard-ctl`): validated with
   `claude plugin validate` and tested by running the registered command lines, not yet loaded
-  by a live session.
+  by a live session;
+- version 0.3.0: the plugin's agent types, built-in mode, limit classes, the successor check,
+  the unit cap, the waiting text by context, the notice after a compaction and
+  `context-guard-ctl check`. These have run only under the tests and from the command line.
 
 Please open an issue when something breaks: the hook contract (field names in the hook input) is the part most likely
 to change between Claude Code releases. It was checked against the hooks reference at

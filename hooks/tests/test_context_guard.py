@@ -353,11 +353,13 @@ class TestControl(Base):
         self.assertIn("set default: limit 160k", r.stdout)
         self.assertEqual(self.ctl("set", "--type", "batch-worker", "--limit", "80000").returncode, 0)
         self.assertEqual(self.ctl("set", "--agent", AID, "--limit", "200000", "--note", "120000",
-                                  "--label", "lane-x", "--for", "90m").returncode, 0)
-        self.assertEqual(self.ctl("set", "--coordinator", "--limit", "250000", "--for", "30m").returncode, 0)
+                                  "--label", "lane-x", "--for", "90m", "--reason", "long merge").returncode, 0)
+        r = self.ctl("set", "--coordinator", "--limit", "250000", "--for", "30m", "--reason", "user said yes")
+        self.assertEqual(r.returncode, 0)
+        self.assertIn("Above 200k: get the user's word first", r.stdout)
         d = self.ov_file()
         self.assertEqual((d["default"]["limit"], d["default"]["reason"]), (160_000, "wave 3"))
-        self.assertEqual(d["types"]["batch-worker"], {"limit": 80_000})
+        self.assertEqual(d["types"]["batch-worker"], {"limit": 80_000})    # not a raise: no reason needed
         self.assertEqual((d["agents"][AID]["limit"], d["agents"][AID]["label"]), (200_000, "lane-x"))
         self.assertEqual(d["coordinator"]["compact_at"], 250_000)
         now = time.time()
@@ -925,7 +927,7 @@ class TestReportDeliverable(Base):
                 k=150, f=150, notes="your notes file"))
             self.assertIn("HANDOFF", self.post(c, 160_000))
         out = cg.decide({}, None, True, (None, 130_000, 150_000), None, NOW, self.cfg(), "job1")
-        self.assertEqual(out, [cg.BG])
+        self.assertEqual(out, [cg.BG.format(m=45)])
 
     def test_ctl_show_names_report_types(self):
         self.cfg(agent_types={"engineer": {"deliverable": "report", "limit": 200_000}, "worker": {"limit": 80_000}})

@@ -132,7 +132,8 @@ class PluginRunTest(unittest.TestCase):
                     self.assertIn('"${CLAUDE_PLUGIN_ROOT}/hooks/plugin-run.sh"', hook["command"])
                     used.add(hook["command"].split()[-1])
         self.assertEqual(used, known)
-        self.assertEqual(set(registered), {"PreToolUse", "PostToolUse", "SessionStart", "PreCompact"})
+        self.assertEqual(set(registered), {"PreToolUse", "PostToolUse", "SessionStart", "PreCompact",
+                                           "SubagentStart", "SubagentStop"})
 
     def test_the_control_command_runs_under_its_stable_name(self):
         ctl = os.path.join(ROOT, "bin", "context-guard-ctl")

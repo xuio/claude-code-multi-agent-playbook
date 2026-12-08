@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""context_guard -- Claude Code hook: context-size notices, a foreground wait cap, cache reminders.
+"""context_guard -- Claude Code hook: context-size notices, a foreground wait cap, cache reminders,
+a check on messages to finished agents and a lane cap per deliverable.
 
-Register the same command for two hook events (see settings.example.json).
+Register the same command for PreToolUse, PostToolUse, SubagentStart and SubagentStop (see
+settings.example.json; the plugin's hooks.json does this).
 
 PreToolUse (all tools, matcher "*"):
   - denies a foreground Bash call whose `timeout` is above the wait cap (default 270 s). Such a
@@ -10,37 +12,58 @@ PreToolUse (all tools, matcher "*"):
   - hard stop: denies every tool call of a sub-agent whose context is at or past its limit plus
     `hard_stop_margin` and that has used its `hard_stop_grace_calls`. Decided from the state file;
     a raised limit or a fallen context lifts it at the next call.
+  - successor check (main session, SendMessage): denies once a message to an agent that has ended
+    its turn when waking it costs much: idle past the prompt cache, context past its wrap-up
+    point, or its last message was its final report. The second send passes.
+  - unit cap: a launch whose prompt names "UNIT: <name>" counts as a lane of that deliverable;
+    past `unit_lane_cap` lanes (plus what the coordinator added) the launch is denied until the
+    user agrees to more.
+  - a Bash call that runs the control command leaves a heartbeat for `context-guard-ctl check`.
 
 PostToolUse (all tools): puts a one-line "[context-guard] ..." notice next to the tool result when
   - a sub-agent comes within the wrap-up margin of its context limit, and again at the limit;
     past the limit, again for every `stop_repeat_every` tokens; at the hard stop, with the
     grace calls left;
-  - the coordinator (the main session) reaches its compaction point;
+  - the coordinator (the main session) reaches its compaction point, or its context fell far
+    after a compaction and is still large;
   - one of the coordinator's lanes passed its limit or reached its hard stop (with the command
     that raises its limit);
+  - a launch reached the warning point or the cap of its unit, or named no unit (once);
   - a tool call took longer than the prompt cache lives;
-  - a sub-agent started a background job (the notice says how to wait for it).
+  - a sub-agent started a background job (the notice says how to wait for it, and to hand over
+    a long job; sooner when its context is large).
+
+SubagentStart: tells the new agent its limits. SubagentStop: records when it ended its turn and
+whether that was its final report (prints nothing).
 
 Agents cannot see their own context size; this hook tells them. A context notice fires once per
 (session, agent) and re-arms after the context fell again (compaction). A second run for the same
 tool call (the hook registered twice) does nothing.
 
+Lane classes (CLASSES): lane, reviewer, reader, batch, long, consultant, each with its own limit
+and wording. An agent type takes one with "class" in its agent_types entry; the plugin's own types
+("playbook-hooks:<class>") take theirs by name. A key in the type's own entry wins.
+
 Config: --config, then $CONTEXT_GUARD_CONFIG, then the first .claude/hooks/context_guard.json
 walking up from $CLAUDE_PROJECT_DIR, then context_guard.json next to this script. With
---require-config the hook does nothing when none of these exists. Limits come from two files,
-both read on every call, so a change takes effect at the next tool call of every running agent:
+--require-config the hook does nothing when none of these exists. With --builtin (the plugin in a
+project without a config) it runs on the defaults, acts only where the plugin's own agent types
+are involved, and keeps the project's overrides, change log, units file and log in
+~/.cache/context-guard/projects/<project folder as a name>/. Limits come from two files, both read
+on every call, so a change takes effect at the next tool call of every running agent:
   - context_guard.json: the project's base config (default lane limit, limits per agent type);
   - context_guard.overrides.json: the coordinator's dynamic layer (a limit for all lanes, for one
     agent type or for one agent, each with an optional expiry, and its own compaction point).
     The coordinator writes it with context_guard_ctl.py. An agent whose limit changed is told so.
 
 The hook must never get in the way of a tool call: every error path exits 0 with no output, the
-only block is the PreToolUse deny, and it uses no network. Python 3.8+, standard library only.
+only blocks are the PreToolUse denials, and it uses no network. Python 3.8+, standard library only.
 """
 from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import sys
 import time
@@ -66,6 +89,29 @@ DEFAULTS = {
     "hard_stop_margin": 20_000,         # sub-agent: refuse tool calls from limit + this (0 = no hard stop)
     "hard_stop_grace_calls": 10,        # ... after this many further tool calls (notes, commit, push)
     "coordinator_lane_alerts": True,    # main session: one line per lane past its limit / at its hard stop
+    "successor_check": True,            # main session: SendMessage to a finished agent, see successor_pre()
+    "successor_idle_s": 300,            # ... refused when the agent has been idle longer than this
+    "successor_resend_s": 900,          # ... a second send within this time passes
+    "long_wait_min": 45,                # background-job notice: hand over a job longer than this (minutes)
+    "long_wait_min_high": 15,           # ... and this, once the agent's context is at long_wait_ctx
+    "long_wait_ctx": 100_000,
+    "unit_lane_cap": 5,                 # launches per deliverable ("UNIT: <name>" in the prompt); 0 = off
+    "unit_warn_at": 3,                  # ... notice at this lane
+    "units_file": "context_guard.units.json",   # the lane counts per unit (beside the config)
+}
+
+# Lane classes: one limit per kind of work. An agent type takes a class with "class": "<name>" in its
+# agent_types entry; the plugin's own agent types ("playbook-hooks:<class>") take theirs by name. A key
+# set in the type's own entry wins over the class; a key the class leaves out comes from the config.
+PLUGIN_PREFIX = "playbook-hooks:"
+PLUGIN_AGENTS = ("lane", "reviewer", "reader")     # the agent types the plugin ships
+CLASSES = {
+    "lane": {},                                                          # lane_limit / wrapup_margin
+    "reviewer": {"deliverable": "report"},
+    "reader": {"limit": 100_000, "wrapup_margin": 15_000, "deliverable": "report"},
+    "batch": {"limit": 80_000, "wrapup_margin": 15_000},                 # many short, similar tasks
+    "long": {"limit": 160_000},                                          # work that must hold much context at once
+    "consultant": {"limit": 200_000, "wrapup_margin": 30_000, "deliverable": "report"},
 }
 
 CONFIG_MAX_BYTES = 64 * 1024
@@ -89,8 +135,9 @@ SLOW = ("that call took {s} s, longer than the 5-minute prompt cache, so your ne
         "context again. Keep foreground waits at 240 s per call; start longer work in the background and poll it.")
 BG = ("a background job is running. Poll it in the foreground with checks of at most 240 s (for example "
       "bgwait.sh <log> 240). Do not end your turn to be woken later: after 5 idle minutes your whole context "
-      "is written again. If the job will run longer than about 45 minutes, update your HANDOFF, tell the "
-      "coordinator and end; a fresh agent collects the result.")
+      "is written again. If the job will run longer than about {m} minutes, update your HANDOFF, stop your "
+      "own waiters, tell the coordinator and end; a fresh agent collects the result. Never end your turn "
+      "with a waiter of yours still running.")
 DENY = ("Bash timeout above {s} s outlives the 5-minute prompt cache: your next call would write your whole "
         "context again. Re-run with timeout <= {ms}, or set run_in_background and poll with checks of at "
         "most 240 s.")
@@ -120,18 +167,48 @@ R_HARD_DENY = ("context {k}k against your {f}k limit: your tool calls are refuse
                "by raising your limit.")
 R_BG = ("a background job is running. Poll it in the foreground with checks of at most 240 s (for example "
         "bgwait.sh <log> 240). Do not end your turn to be woken later: after 5 idle minutes your whole context "
-        "is written again. If the job will run longer than about 45 minutes, write what you have into your "
-        "report file, tell the coordinator and end.")
+        "is written again. If the job will run longer than about {m} minutes, write what you have into your "
+        "report file, stop your own waiters, tell the coordinator and end. Never end your turn with a "
+        "waiter of yours still running.")
 LANE_OVER = ("lane {name} is past its limit: context {k}k, limit {f}k. To raise it: {cmd}")
 LANE_HARD = ("lane {name} has reached its hard stop (context {k}k, limit {f}k): its tool calls are refused "
              "after its grace calls. To lift it: {cmd}")
-LANE_FRESH_S = 900                      # coordinator alerts only for lanes updated this recently
+START = ("limits for this agent: stop at {f}k context, wrap-up from {w}k. Notices will tell you when you "
+         "get there. Waits: foreground polls of at most 240 s{c}.")
+START_CAP = "; no call above {s} s"
+SUCCESSOR = ("[context-guard] agent {name} has ended its turn ({facts}). A message wakes it and its whole "
+             "context{size} is written to the cache again. A new phase, a review-fix round, a resume after a "
+             "pause or a GO after a machine wait goes to a fresh agent started from this one's notes. Send this "
+             "message again only if it is a ruling or a result the agent asked for and it needs about 5 "
+             "requests or fewer; the second send passes.")
+FACT_IDLE = "idle {m} min, the 5-minute prompt cache is gone"
+FACT_CTX = "context {k}k, past its {w}k wrap-up point"
+FACT_FINAL = "its last message was its final report"
+UNIT_DENY = ("[context-guard] unit \"{u}\" has had {n} lanes (cap {c}): no further lane. Stop and report to "
+             "the user: what ships now, what blocks, what the rest costs. After the user's word: {cmd}")
+UNIT_WARN = ("unit \"{u}\": lane {n} of {c} without a stop. Write one line on what blocks and cut the slice "
+             "before the next one.")
+UNIT_CAP = ("unit \"{u}\": lane {n} of {c}. The next launch for this unit is refused; report to the user first.")
+UNIT_NONE = ("this launch names no \"UNIT: <name>\" line, so the lanes on its deliverable are not counted "
+             "(cap {c} per unit).")
+UNIT_RE = re.compile(r"\bUNIT:\s*([\w.\-/]{1,64})")
+UNIT_TUIDS_KEPT = 16
+UNIT_TTL_S = 30 * 86400                 # a unit not launched for this long is dropped
+COMPACTED = ("context {k}k after the compaction (was {o}k). Above about 60k: find what refilled it (a long "
+             "carry block, files read again) before going on.")
+COMPACT_FALL_FROM = 100_000             # main session: a fall from at least this ...
+COMPACT_FALL_TO = 0.6                   # ... to below this share of it is a compaction
+LANE_FRESH_S = 900                     # coordinator alerts only for lanes updated this recently
 LANE_SCAN_EVERY_S = 30                  # ... and scan for them at most this often
 LANE_ALERTS_KEPT = 200
 TUIDS_KEPT = 32                         # tool calls remembered, so that a second run for one of them does nothing
 
+HEARTBEAT_S = 120                       # `context-guard-ctl check`: the hook fired this recently
+CTL_NAMES = ("context-guard-ctl", "context_guard_ctl.py")
+CHECK_SESSION = "context-guard-check"   # session id of the sample call that `context-guard-ctl check` sends
+
 FLAGS = ("--config", "--state-dir", "--log", "--trace", "--tag", "--only-if-prompt-contains")
-BOOL_FLAGS = ("--require-config",)
+BOOL_FLAGS = ("--require-config", "--builtin")
 
 
 def _true(v) -> bool:
@@ -158,6 +235,15 @@ def _int(v, minimum=0):
 def is_bash(name) -> bool:
     """Bash, or a Bash tool that a wrapper renamed (for example "mcp__<server>__<x>_Bash")."""
     return isinstance(name, str) and (name == "Bash" or name.endswith("_Bash"))
+
+
+def is_launch(name) -> bool:
+    """The tool that starts a sub-agent: Agent (older: Task), or one that a wrapper renamed."""
+    return isinstance(name, str) and (name in ("Agent", "Task") or name.endswith(("_Agent", "_Task")))
+
+
+def is_send(name) -> bool:
+    return isinstance(name, str) and (name == "SendMessage" or name.endswith("_SendMessage"))
 
 
 def parse_args(argv) -> SimpleNamespace:
@@ -235,6 +321,62 @@ def load_config(path: str) -> dict:
     return cfg
 
 
+def state_root() -> str:
+    """The guard's own folder in the user's cache (HOME is read at run time)."""
+    return os.path.expanduser(DEFAULTS["state_dir"])
+
+
+def project_slug(folder: str) -> str:
+    return "".join(ch if ch.isascii() and ch.isalnum() else "-" for ch in folder)
+
+
+def guard_folder(project: str) -> str:
+    """Built-in mode: the folder that holds a project's overrides, change log, units file and log."""
+    return os.path.join(state_root(), "projects", project_slug(os.path.abspath(project)))
+
+
+def session_file(session_id) -> str:
+    """Names the project folder of a session, so that the control command finds the guard folder."""
+    sid = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in str(session_id))
+    return os.path.join(state_root(), "sessions", sid + ".project")
+
+
+def builtin_config(project: str) -> dict:
+    """Built-in mode (the plugin in a project without a config file): the defaults, with the
+    overrides file, the change log, the units file and the log in the project's guard folder."""
+    cfg = dict(DEFAULTS)
+    cfg["_dir"] = guard_folder(project)
+    cfg["_path"] = ""
+    cfg["_builtin"] = True
+    cfg["_project"] = project
+    cfg["log"] = "context_guard.log.jsonl"
+    return cfg
+
+
+def builtin_project(inp: dict):
+    """The project folder of a built-in call: $CLAUDE_PROJECT_DIR, else the input's cwd; absolute only."""
+    p = os.environ.get("CLAUDE_PROJECT_DIR") or inp.get("cwd")
+    return p if isinstance(p, str) and os.path.isabs(p) else None
+
+
+def note_session(inp: dict, project: str) -> None:
+    """Built-in mode, main session: write the session's project file once."""
+    sid = inp.get("session_id")
+    if not sid or inp.get("agent_id"):
+        return
+    p = session_file(sid)
+    if os.path.exists(p):
+        return
+    try:
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        tmp = f"{p}.{os.getpid()}.tmp"
+        with open(tmp, "w") as f:
+            f.write(project + "\n")
+        os.replace(tmp, p)
+    except OSError:
+        pass
+
+
 def _path(cfg: dict, value: str) -> str:
     """~ expanded; a relative path is relative to the config file's folder."""
     if not value:
@@ -247,23 +389,64 @@ def _wrapup(limit: int, margin: int) -> int:
     return limit - margin if 0 < margin < limit else limit
 
 
-def limits_for(cfg: dict, agent_type) -> tuple:
-    """(note, wrapup, limit) of a sub-agent from the base config; limit 0 = no context notices."""
-    limit, margin = cfg["lane_limit"], cfg["wrapup_margin"]
+def is_plugin_type(agent_type) -> bool:
+    return isinstance(agent_type, str) and agent_type.startswith(PLUGIN_PREFIX)
+
+
+def _type_entry(cfg: dict, agent_type) -> dict:
     e = cfg["agent_types"].get(agent_type) if isinstance(agent_type, str) else None
-    if isinstance(e, dict):
-        if _int(e.get("limit")) is not None:
-            limit = e["limit"]
-        if _int(e.get("wrapup_margin")) is not None:
-            margin = e["wrapup_margin"]
-    return None, _wrapup(limit, margin), limit
+    return e if isinstance(e, dict) else {}
+
+
+def agent_class(cfg: dict, agent_type):
+    """The class of an agent type: its entry's "class" if that names a class, else the name after
+    PLUGIN_PREFIX if that is a class, else None."""
+    c = _type_entry(cfg, agent_type).get("class")
+    if isinstance(c, str) and c in CLASSES:
+        return c
+    if is_plugin_type(agent_type) and agent_type[len(PLUGIN_PREFIX):] in CLASSES:
+        return agent_type[len(PLUGIN_PREFIX):]
+    return None
+
+
+def class_limits(cfg: dict, name: str) -> tuple:
+    """(limit, margin) of a class: its own values, else the config's lane_limit / wrapup_margin."""
+    c = CLASSES[name]
+    return c.get("limit", cfg["lane_limit"]), c.get("wrapup_margin", cfg["wrapup_margin"])
+
+
+def _margin_for(cfg: dict, agent_type) -> int:
+    """The wrap-up margin of an agent type (own entry, class, config)."""
+    margin = cfg["wrapup_margin"]
+    c = agent_class(cfg, agent_type)
+    if c:
+        margin = class_limits(cfg, c)[1]
+    m = _type_entry(cfg, agent_type).get("wrapup_margin")
+    return m if _int(m) is not None else margin
+
+
+def limits_for(cfg: dict, agent_type) -> tuple:
+    """(note, wrapup, limit) of a sub-agent from the base config; limit 0 = no context notices.
+    The type's own entry wins, then its class, then lane_limit / wrapup_margin."""
+    limit = cfg["lane_limit"]
+    c = agent_class(cfg, agent_type)
+    if c:
+        limit = class_limits(cfg, c)[0]
+    e = _type_entry(cfg, agent_type)
+    if _int(e.get("limit")) is not None:
+        limit = e["limit"]
+    return None, _wrapup(limit, _margin_for(cfg, agent_type)), limit
 
 
 def is_report(cfg: dict, agent_type) -> bool:
-    """True when the agent type's deliverable is a report file ("deliverable": "report"): its notices
-    ask for the report instead of a HANDOFF block and a commit. Overrides never change this."""
-    e = cfg["agent_types"].get(agent_type) if isinstance(agent_type, str) else None
-    return isinstance(e, dict) and e.get("deliverable") == "report"
+    """True when the agent type's deliverable is a report file ("deliverable": "report" in its entry,
+    else in its class): its notices ask for the report instead of a HANDOFF block and a commit.
+    Overrides never change this."""
+    e = _type_entry(cfg, agent_type)
+    if "deliverable" in e:
+        return e.get("deliverable") == "report"
+    c = agent_class(cfg, agent_type)
+    return bool(c) and CLASSES[c].get("deliverable") == "report"
 
 
 def _active(entry, now: float):
@@ -334,8 +517,9 @@ def _limit_entry(entry, margin: int):
 
 def resolve(cfg: dict, ovs: dict, agent_id, agent_type) -> tuple:
     """(note, wrapup, limit, label, source) of a sub-agent. The most specific valid entry wins:
-    agent override, type override, default override, then the base config."""
-    margin = cfg["wrapup_margin"]
+    agent override, type override, default override, then the base config. An override without
+    "wrapup" takes the margin of the agent's class (if it has one), else wrapup_margin."""
+    margin = _margin_for(cfg, agent_type) if agent_class(cfg, agent_type) else cfg["wrapup_margin"]
     for source, entry in (("agent", ovs["agents"].get(str(agent_id)) if agent_id else None),
                           ("type", ovs["types"].get(agent_type) if isinstance(agent_type, str) else None),
                           ("default", ovs["default"])):
@@ -370,6 +554,100 @@ def read_state(sp: str) -> dict:
         return d if isinstance(d, dict) else {}
     except (OSError, ValueError):
         return {}
+
+
+def write_state(sp: str, state: dict) -> None:
+    tmp = f"{sp}.{os.getpid()}.tmp"
+    with open(tmp, "w") as f:
+        json.dump(state, f)
+    os.replace(tmp, sp)
+
+
+class locked:
+    """`with locked(path):` an exclusive lock on path + ".lock" (none where fcntl is missing)."""
+    def __init__(self, path: str):
+        self.path = path
+
+    def __enter__(self):
+        os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
+        self.f = open(self.path + ".lock", "a")
+        try:
+            import fcntl
+            fcntl.flock(self.f, fcntl.LOCK_EX)
+        except ImportError:
+            pass                              # no fcntl on this platform: run without the lock
+        return self
+
+    def __exit__(self, *exc):
+        self.f.close()
+        return False
+
+
+def state_dir_of(a: SimpleNamespace, cfg: dict) -> str:
+    return a.state_dir or _path(cfg, cfg["state_dir"])
+
+
+def state_path(inp: dict, a: SimpleNamespace, cfg: dict) -> str:
+    return os.path.join(state_dir_of(a, cfg), state_key(inp, a.tag) + ".json")
+
+
+def main_state_path(inp: dict, a: SimpleNamespace, cfg: dict) -> str:
+    return state_path({"session_id": inp.get("session_id")}, a, cfg)
+
+
+def update_state(sp: str, change) -> None:
+    """Runs change(state) under the state file's lock; writes the state back when it returns True."""
+    with locked(sp):
+        state = read_state(sp)
+        if change(state):
+            write_state(sp, state)
+
+
+def heartbeat(inp: dict, cfg: dict, now: float) -> None:
+    """PreToolUse of a Bash call that runs the control command: proof for `context-guard-ctl check`
+    that the hook fires in this session."""
+    ti = inp.get("tool_input")
+    cmd = ti.get("command") if isinstance(ti, dict) else None
+    if not is_bash(inp.get("tool_name")) or not isinstance(cmd, str) or not any(n in cmd for n in CTL_NAMES):
+        return
+    folder = cfg.get("_dir")
+    if not folder:
+        return
+    try:
+        os.makedirs(folder, exist_ok=True)
+        write_state(os.path.join(folder, "heartbeat.json"), {"ts": now, "session_id": inp.get("session_id")})
+    except OSError:
+        pass
+
+
+def builtin_acts(inp: dict, a: SimpleNamespace, cfg: dict) -> bool:
+    """Built-in mode acts only where the plugin's own agent types are involved: calls of such an agent,
+    the main session's launches and messages, and the main session's PostToolUse once it has launched
+    one of them."""
+    if inp.get("agent_id"):
+        return is_plugin_type(inp.get("agent_type"))
+    ev, tool = inp.get("hook_event_name"), inp.get("tool_name")
+    if ev == "PreToolUse":
+        return is_launch(tool) or is_send(tool)
+    if ev in (None, "PostToolUse"):
+        return read_state(main_state_path(inp, a, cfg)).get("playbook") is True
+    return False
+
+
+def mark_playbook(inp: dict, a: SimpleNamespace, cfg: dict) -> None:
+    """Built-in mode, main session: a launch of a plugin agent type turns on the main session's notices."""
+    ti = inp.get("tool_input")
+    if (inp.get("agent_id") or not is_launch(inp.get("tool_name")) or not isinstance(ti, dict)
+            or not is_plugin_type(ti.get("subagent_type"))):
+        return
+    sp = main_state_path(inp, a, cfg)
+    if read_state(sp).get("playbook") is True:
+        return
+
+    def change(state):
+        state["playbook"] = True
+        return True
+    update_state(sp, change)
 
 
 def hard_stop_pre(inp: dict, a: SimpleNamespace, cfg: dict, now=None):
@@ -412,6 +690,200 @@ def hard_stop_pre(inp: dict, a: SimpleNamespace, cfg: dict, now=None):
                  "agent_type": inp.get("agent_type"), "tool": inp.get("tool_name"), "ctx": ctx, "limit": limit}
 
 
+def _is_num(v) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def is_finished(st: dict) -> bool:
+    """The agent has ended its turn: SubagentStop came after its last tool call and its last start."""
+    stopped = st.get("stopped")
+    if not _is_num(stopped):
+        return False
+    return all(stopped >= st[k] for k in ("updated", "started") if _is_num(st.get(k)))
+
+
+def is_final(message) -> bool:
+    """The agent's last message is its final report or its handoff."""
+    if not isinstance(message, str):
+        return False
+    return message.lstrip("*# \t\r\n").startswith("Flags") or "HANDOFF ready" in message
+
+
+def subagent_start(inp: dict, a: SimpleNamespace, cfg: dict, now: float) -> str:
+    """SubagentStart: records the agent and tells it its limits (it cannot block)."""
+    aid, atype = inp.get("agent_id"), inp.get("agent_type")
+    if not aid or atype in cfg["skip_agent_types"]:
+        return ""
+
+    def change(state):
+        state.update(agent_type=atype or "", agent_id=str(aid), started=now)
+        return True
+    update_state(state_path(inp, a, cfg), change)
+    _, wrapup, limit, _, _ = resolve(cfg, load_overrides(cfg, now), aid, atype)
+    if not limit:
+        return ""
+    cap = cfg["wait_cap_ms"]
+    text = START.format(f=limit // 1000, w=wrapup // 1000, c=START_CAP.format(s=cap // 1000) if cap > 0 else "")
+    return json.dumps({"hookSpecificOutput": {"hookEventName": "SubagentStart",
+                                              "additionalContext": "[context-guard] " + text}})
+
+
+def subagent_stop(inp: dict, a: SimpleNamespace, cfg: dict, now: float) -> None:
+    """SubagentStop: records when the agent ended its turn and whether that was its final report.
+    Prints nothing (stdout of this event is not for the model)."""
+    aid, atype = inp.get("agent_id"), inp.get("agent_type")
+    if not aid or atype in cfg["skip_agent_types"]:
+        return
+
+    def change(state):
+        state.update(stopped=now, agent_type=atype or "", agent_id=str(aid),
+                     final=is_final(inp.get("last_assistant_message")))
+        return True
+    update_state(state_path(inp, a, cfg), change)
+
+
+def successor_pre(inp: dict, a: SimpleNamespace, cfg: dict, now: float):
+    """PreToolUse, main session, SendMessage: (stdout, log record) refusing, once, a message to an agent
+    that has ended its turn when waking it costs much (idle past the prompt cache, context past its
+    wrap-up point, or its final report given); ('', None) otherwise. The second send passes."""
+    if inp.get("agent_id") or not is_send(inp.get("tool_name")) or not cfg["successor_check"]:
+        return "", None
+    ti = inp.get("tool_input")
+    target = (ti.get("to") or ti.get("recipient")) if isinstance(ti, dict) else None
+    if not isinstance(target, str) or not target.strip():
+        return "", None
+    tinp = {"session_id": inp.get("session_id"), "agent_id": target}
+    sp = state_path(tinp, a, cfg)
+    st = read_state(sp)
+    atype = st.get("agent_type")
+    if not st.get("agent_id") or atype in cfg["skip_agent_types"]:
+        return "", None
+    if cfg.get("_builtin") and not is_plugin_type(atype):
+        return "", None
+    if not is_finished(st):
+        return "", None                       # a message to a running agent queues for free
+    facts = []
+    idle = now - st["stopped"]
+    if idle > cfg["successor_idle_s"]:
+        facts.append(FACT_IDLE.format(m=int(idle // 60)))
+    ctx = st.get("last_ctx")
+    _, wrapup, limit, _, _ = resolve(cfg, load_overrides(cfg, now), target, atype)
+    if isinstance(ctx, int) and limit and ctx >= wrapup:
+        facts.append(FACT_CTX.format(k=ctx // 1000, w=wrapup // 1000))
+    if st.get("final") is True:
+        facts.append(FACT_FINAL)
+    if not facts:
+        return "", None
+    marker = sp[:-len(".json")] + ".sm"
+    try:
+        if now - os.path.getmtime(marker) < cfg["successor_resend_s"]:
+            os.remove(marker)
+            return "", None                   # the second send: passes
+    except OSError:
+        pass
+    with open(marker, "a"):
+        pass
+    os.utime(marker, (now, now))
+    name = lane_name(inp.get("transcript_path") or "", target, atype)
+    text = SUCCESSOR.format(name=name, facts="; ".join(facts),
+                            size=" of %dk" % (ctx // 1000) if isinstance(ctx, int) else "")
+    out = json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                             "permissionDecisionReason": text}})
+    return out, {"ts": now, "event": "PreToolUse", "deny": "successor", "agent_id": target,
+                 "agent_type": atype, "facts": facts}
+
+
+def launch_counts(inp: dict, cfg: dict) -> bool:
+    """A launch counts against its unit's lane cap: not a skipped or report type, in built-in mode a
+    plugin type; a launch without subagent_type counts only with a project config."""
+    if not is_launch(inp.get("tool_name")) or cfg["unit_lane_cap"] <= 0:
+        return False
+    ti = inp.get("tool_input")
+    st = ti.get("subagent_type") if isinstance(ti, dict) else None
+    if st is None or st == "":
+        return isinstance(ti, dict) and not cfg.get("_builtin")
+    if not isinstance(st, str) or st in cfg["skip_agent_types"] or is_report(cfg, st):
+        return False
+    return is_plugin_type(st) or not cfg.get("_builtin")
+
+
+def launch_unit(inp: dict):
+    ti = inp.get("tool_input")
+    p = ti.get("prompt") if isinstance(ti, dict) else None
+    m = UNIT_RE.search(p) if isinstance(p, str) else None
+    return m.group(1) if m else None
+
+
+def units_path(cfg: dict) -> str:
+    return _path(cfg, cfg["units_file"])
+
+
+def read_units(path: str) -> dict:
+    u = read_state(path).get("units") if path else None
+    return u if isinstance(u, dict) else {}
+
+
+def unit_cap(cfg: dict, u: dict) -> int:
+    more = u.get("more")
+    return cfg["unit_lane_cap"] + (more if _int(more) is not None else 0)
+
+
+def unit_pre(inp: dict, a: SimpleNamespace, cfg: dict, now: float):
+    """PreToolUse of a counting launch that names a unit: counts the lane, or refuses it once the unit
+    has had its cap of lanes. A second run for one tool call counts once."""
+    if not launch_counts(inp, cfg):
+        return "", None
+    name, path = launch_unit(inp), units_path(cfg)
+    if not name or not path:
+        return "", None
+    tuid = inp.get("tool_use_id")
+    with locked(path):
+        units = read_units(path)
+        for k in [k for k, u in units.items()
+                  if not isinstance(u, dict) or not _is_num(u.get("last")) or now - u["last"] > UNIT_TTL_S]:
+            del units[k]
+        u = units.get(name) or {"n": 0, "more": 0, "first": now, "last": now, "tuids": []}
+        tuids = u.get("tuids") if isinstance(u.get("tuids"), list) else []
+        if tuid and tuid in tuids:
+            return "", None
+        n, cap = _int(u.get("n")) or 0, unit_cap(cfg, u)
+        if n >= cap:
+            cmd = '%s unit %s --more 2 --reason "..."' % (ctl_for(cfg), shlex.quote(name))
+            out = json.dumps({"hookSpecificOutput": {
+                "hookEventName": "PreToolUse", "permissionDecision": "deny",
+                "permissionDecisionReason": UNIT_DENY.format(u=name, n=n, c=cap, cmd=cmd)}})
+            return out, {"ts": now, "event": "PreToolUse", "deny": "unit", "unit": name, "n": n, "cap": cap,
+                         "agent_id": inp.get("agent_id"), "subagent_type": inp["tool_input"].get("subagent_type")}
+        u.update(n=n + 1, last=now, tuids=(tuids + [tuid])[-UNIT_TUIDS_KEPT:] if tuid else tuids)
+        units[name] = u
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        write_state(path, {"units": units})
+    return "", None
+
+
+def unit_notes(inp: dict, state: dict, cfg: dict) -> list:
+    """Main session, PostToolUse of a counting launch: the lane count of its unit at the warning point
+    and at the cap; once per session a hint when a launch names no unit."""
+    if not launch_counts(inp, cfg):
+        return []
+    name, cap = launch_unit(inp), cfg["unit_lane_cap"]
+    if not name:
+        if state.get("unit_hint"):
+            return []
+        state["unit_hint"] = True
+        return [UNIT_NONE.format(c=cap)]
+    u = read_units(units_path(cfg)).get(name)
+    tuids = u.get("tuids") if isinstance(u, dict) else None
+    if not isinstance(tuids, list) or not tuids or tuids[-1] != inp.get("tool_use_id"):
+        return []
+    n, c = u.get("n"), unit_cap(cfg, u)
+    if n == c:
+        return [UNIT_CAP.format(u=name, n=n, c=c)]
+    if n == cfg["unit_warn_at"]:
+        return [UNIT_WARN.format(u=name, n=n, c=c)]
+    return []
+
+
 def lane_alerts(inp: dict, state: dict, state_dir: str, main_key: str, cfg: dict, now: float) -> list:
     """Main session: one line per lane of this session that has passed its limit, and one more when it
     has reached its hard stop. Each once per lane and level; only lanes updated in the last 15 minutes.
@@ -452,10 +924,8 @@ def lane_alerts(inp: dict, state: dict, state_dir: str, main_key: str, cfg: dict
             continue
         name = lane_name(inp.get("transcript_path") or "", aid, st.get("agent_type"))
         new_limit = -(-(max(ctx, limit) + 30_000) // 10_000) * 10_000
-        cmd = ('%s --config %s set --agent %s --limit %d --for 60m --reason "..."'
-               % (ctl_command(), shlex.quote(cfg.get("_path") or os.path.join(cfg.get("_dir") or "",
-                                                                             "context_guard.json")),
-                  shlex.quote(aid), new_limit))
+        cmd = ('%s set --agent %s --limit %d --for 60m --reason "..."'
+               % (ctl_for(cfg), shlex.quote(aid), new_limit))
         tpl = LANE_HARD if hard in want else LANE_OVER
         out.append(tpl.format(name=name, k=ctx // 1000, f=limit // 1000, cmd=cmd))
         alerted[aid] = (levels + want)[-8:]
@@ -472,6 +942,15 @@ def ctl_command() -> str:
     if root and (here + os.sep).startswith(os.path.realpath(root) + os.sep):
         return "context-guard-ctl"
     return "python3 " + shlex.quote(os.path.join(here, "context_guard_ctl.py"))
+
+
+def ctl_for(cfg: dict) -> str:
+    """The control command for this config: with --config in config mode; in built-in mode the
+    command finds the project's guard folder itself (through the session's project file)."""
+    if cfg.get("_builtin"):
+        return ctl_command()
+    return "%s --config %s" % (ctl_command(), shlex.quote(
+        cfg.get("_path") or os.path.join(cfg.get("_dir") or "", "context_guard.json")))
 
 
 def lane_name(main_tp: str, aid: str, agent_type) -> str:
@@ -673,7 +1152,9 @@ def decide(state: dict, ctx, is_sub: bool, th, wait_s, now: float, cfg: dict, bg
         jobs = state.get("bg_jobs") or []
         if bg_job not in jobs:
             if now - state.get("bg_ts", 0) >= cfg["bg_reminder_cooldown_s"]:
-                out.append(T_BG)
+                c = ctx if ctx is not None else state.get("last_ctx")
+                high = isinstance(c, int) and c >= cfg["long_wait_ctx"]
+                out.append(T_BG.format(m=cfg["long_wait_min_high"] if high else cfg["long_wait_min"]))
                 state["bg_ts"] = now
             state["bg_jobs"] = (jobs + [bg_job])[-BG_JOBS_KEPT:]
     return out
@@ -732,12 +1213,7 @@ def run(inp: dict, a: SimpleNamespace, cfg: dict, now=None) -> str:
     os.makedirs(state_dir, exist_ok=True)
     key = state_key(inp, a.tag)
     sp = os.path.join(state_dir, key + ".json")
-    with open(sp + ".lock", "a") as lk:
-        try:
-            import fcntl
-            fcntl.flock(lk, fcntl.LOCK_EX)    # parallel tool calls of one agent: fire once
-        except ImportError:
-            pass                              # no fcntl on this platform: run without the lock
+    with locked(sp):                          # parallel tool calls of one agent: fire once
         state = read_state(sp)
         seen = state.get("tuids")
         seen = seen if isinstance(seen, list) else []
@@ -747,6 +1223,11 @@ def run(inp: dict, a: SimpleNamespace, cfg: dict, now=None) -> str:
                        report=is_sub and is_report(cfg, inp.get("agent_type")))
         if not is_sub:
             notes += lane_alerts(inp, state, state_dir, key, cfg, now)
+            notes += unit_notes(inp, state, cfg)
+            prev = state.get("last_ctx")
+            if (ctx is not None and isinstance(prev, int) and prev >= COMPACT_FALL_FROM
+                    and ctx < prev * COMPACT_FALL_TO):
+                notes.append(COMPACTED.format(k=ctx // 1000, o=prev // 1000))   # once: last_ctx is now low
         # recorded on every call: what the PreToolUse hard stop and the coordinator's lane alerts read
         state["agent_type"] = inp.get("agent_type") or ("" if is_sub else "main")
         state["updated"] = now
@@ -757,10 +1238,7 @@ def run(inp: dict, a: SimpleNamespace, cfg: dict, now=None) -> str:
         if tuid:
             state["tuids"] = (seen + [tuid])[-TUIDS_KEPT:]   # several: parallel calls interleave
             state.pop("last_tuid", None)
-        tmp = f"{sp}.{os.getpid()}.tmp"
-        with open(tmp, "w") as f:
-            json.dump(state, f)
-        os.replace(tmp, sp)
+        write_state(sp, state)
     if a.trace:
         append_line(a.trace, {"ts": round(now, 3), "key": key, "agent_type": inp.get("agent_type"),
                               "tool": inp.get("tool_name"), "ctx": ctx, "wait_s": wait_s,
@@ -786,31 +1264,55 @@ def prune(state_dir: str, now: float) -> None:
             pass
 
 
+def pre_decide(inp: dict, a: SimpleNamespace, cfg: dict, now: float):
+    """PreToolUse: (stdout, log record) of the first check that refuses the call, else ('', None)."""
+    out = pre_tool_use(inp, cfg)              # decided from stdin and the config: no transcript, no state
+    if out:
+        return out, {"ts": now, "event": "PreToolUse", "deny": True, "agent_id": inp.get("agent_id"),
+                     "agent_type": inp.get("agent_type"), "timeout": inp["tool_input"].get("timeout")}
+    for check in (hard_stop_pre, successor_pre, unit_pre):
+        out, rec = check(inp, a, cfg, now)
+        if out:
+            return out, rec
+    return "", None
+
+
 def main(argv=None) -> int:
     try:
         inp = json.load(sys.stdin)
         if not isinstance(inp, dict):
             return 0
         a = parse_args(sys.argv[1:] if argv is None else argv)
-        cp = config_path(a.config)
-        if a.require_config and not os.path.isfile(cp):
-            return 0                          # installed for all projects; this one has not opted in
-        cfg = load_config(cp)
-        if inp.get("hook_event_name") == "PreToolUse":
-            out = pre_tool_use(inp, cfg)      # decided from stdin and the config: no transcript, no state
-            rec = None
-            if out:
-                rec = {"ts": time.time(), "event": "PreToolUse", "deny": True,
-                       "agent_id": inp.get("agent_id"), "agent_type": inp.get("agent_type"),
-                       "timeout": inp["tool_input"].get("timeout")}
-            else:
-                out, rec = hard_stop_pre(inp, a, cfg)
+        if a.builtin:
+            project = builtin_project(inp)
+            if not project:
+                return 0
+            cfg = builtin_config(project)
+            note_session(inp, project)
+        else:
+            cp = config_path(a.config)
+            if a.require_config and not os.path.isfile(cp):
+                return 0                      # installed for all projects; this one has not opted in
+            cfg = load_config(cp)
+        ev = inp.get("hook_event_name")
+        if ev == "PreToolUse":
+            heartbeat(inp, cfg, time.time())
+        if cfg.get("_builtin") and not builtin_acts(inp, a, cfg):
+            return 0
+        if ev == "PreToolUse":
+            if cfg.get("_builtin"):
+                mark_playbook(inp, a, cfg)
+            out, rec = pre_decide(inp, a, cfg, time.time())
             if out:
                 sys.stdout.write(out + "\n")
                 sys.stdout.flush()
-                append_line(a.log or _path(cfg, cfg["log"]), rec)
+                if inp.get("session_id") != CHECK_SESSION:   # the control command's sample call leaves no record
+                    append_line(a.log or _path(cfg, cfg["log"]), rec)
             return 0
-        out = run(inp, a, cfg)
+        if ev == "SubagentStop":
+            subagent_stop(inp, a, cfg, time.time())
+            return 0
+        out = subagent_start(inp, a, cfg, time.time()) if ev == "SubagentStart" else run(inp, a, cfg)
         if out:
             sys.stdout.write(out + "\n")
     except BaseException:                     # never fail or block the tool call

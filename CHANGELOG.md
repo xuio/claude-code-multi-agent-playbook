@@ -201,3 +201,24 @@ From a third independent review of 0.6.1's resume-prompt code.
 - Tests: 120 for the plugin, 16 of them new; each new test fails against the 0.7.0 source. Not
   tested: the path where the plugin's own prompt fails with an error (the test engine cannot
   make a prompt fail). The reply check has only run in the test engine.
+
+## 2026-12-08: playbook-hooks 0.3.0, agent types and a guard on by default
+
+- `agents/`: three agent types shipped by the plugin, `playbook-hooks:lane`,
+  `playbook-hooks:reviewer` and `playbook-hooks:reader`.
+- Built-in mode: in a project without `context_guard.json` the context guard runs on its
+  defaults for these three types and for the session that launches them. Its files live in
+  `~/.cache/context-guard/projects/<name>/`.
+- Limit classes (lane, reviewer, reader, batch, long, consultant): `"class"` per agent type in
+  the config; the plugin's types take the class of their name.
+- Successor check: a `SendMessage` to an agent that has ended its turn is refused once when it
+  is idle past the prompt cache, past its wrap-up point or has sent its final report. The guard
+  now also runs on `SubagentStart` and `SubagentStop`.
+- Unit cap: a `UNIT: <name>` line in the launch prompt counts the lanes per deliverable; a
+  notice at lane 3, a refusal after lane 5 until the user agrees to more.
+- Waiting text: the point from which a background job is handed over depends on the agent's
+  context (45 minutes, 15 from 100k). A notice after a compaction when the coordinator's context
+  is still large.
+- Control command: `check`, `units`, `unit NAME --more N | --reset --reason`, `--project`, and
+  `--reason` for a raise.
+- 132 tests.

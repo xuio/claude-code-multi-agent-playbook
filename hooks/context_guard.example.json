@@ -4,7 +4,7 @@
   "coordinator_compact_at": 180000,
   "agent_types": {
     "batch-worker": {
-      "limit": 80000
+      "class": "batch"
     },
     "reader": {
       "limit": 100000
@@ -29,6 +29,15 @@
   "hard_stop_margin": 20000,
   "hard_stop_grace_calls": 10,
   "coordinator_lane_alerts": true,
+  "successor_check": true,
+  "successor_idle_s": 300,
+  "successor_resend_s": 900,
+  "long_wait_min": 45,
+  "long_wait_min_high": 15,
+  "long_wait_ctx": 100000,
+  "unit_lane_cap": 5,
+  "unit_warn_at": 3,
+  "units_file": "context_guard.units.json",
   "notes_hint": "your notes file (notes/<your agent name>.md)",
   "state_dir": "~/.cache/context-guard",
   "log": "~/.cache/context-guard/notices.jsonl"
