@@ -729,7 +729,8 @@ def subagent_start(inp: dict, a: SimpleNamespace, cfg: dict, now: float) -> str:
 
 
 def subagent_stop(inp: dict, a: SimpleNamespace, cfg: dict, now: float) -> None:
-    """SubagentStop: records when the agent ended its turn and whether that was its final report.
+    """SubagentStop: records when the agent ended its turn and whether it has given its final report.
+    A final report stays given: an agent that is woken after it and answers in one line is still closed.
     Prints nothing (stdout of this event is not for the model)."""
     aid, atype = inp.get("agent_id"), inp.get("agent_type")
     if not aid or atype in cfg["skip_agent_types"]:
@@ -737,7 +738,7 @@ def subagent_stop(inp: dict, a: SimpleNamespace, cfg: dict, now: float) -> None:
 
     def change(state):
         state.update(stopped=now, agent_type=atype or "", agent_id=str(aid),
-                     final=is_final(inp.get("last_assistant_message")))
+                     final=state.get("final") is True or is_final(inp.get("last_assistant_message")))
         return True
     update_state(state_path(inp, a, cfg), change)
 

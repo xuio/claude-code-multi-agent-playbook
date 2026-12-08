@@ -222,3 +222,12 @@ From a third independent review of 0.6.1's resume-prompt code.
 - Control command: `check`, `units`, `unit NAME --more N | --reset --reason`, `--project`, and
   `--reason` for a raise.
 - 132 tests.
+
+## 2026-12-08: playbook-hooks 0.3.1, a final report stays given
+
+- Successor check: a final report stays given. In 0.3.0 the record was written again at every
+  end of turn, so a lane that was woken after its final report and answered in one line counted
+  as open again, and further messages within 5 minutes passed without a check. Now
+  `SubagentStop` keeps the record once it is set, and every later message to that lane is
+  checked again. Found in the first live test of 0.3.0.
+- 133 tests.

@@ -16,7 +16,7 @@ a plugin ([Install as a plugin](#install-as-a-plugin)).
 | `*.example.json` | Example configs | |
 | `hooks.json`, `plugin-run.sh`, `../bin/context-guard-ctl` | The same hooks packaged as the plugin `playbook-hooks` | |
 | `../agents/` | The plugin's three agent types: `lane`, `reviewer`, `reader` ([Agent types of the plugin](#agent-types-of-the-plugin)) | |
-| `tests/` | `python3 -m unittest discover -s hooks/tests` (132 tests) | |
+| `tests/` | `python3 -m unittest discover -s hooks/tests` (133 tests) | |
 
 ## Install
 
@@ -208,8 +208,9 @@ Nothing is printed when the agent's limit is 0 or its type is in `skip_agent_typ
 "no call above 270 s" comes from `wait_cap_ms` and is left out when the cap is off.
 
 **When a sub-agent ends its turn (SubagentStop).** The guard records the time, and whether the
-last message was a final report: it starts with `Flags` or contains `HANDOFF ready`. It prints
-nothing. The successor check uses these records.
+last message was a final report: it starts with `Flags` or contains `HANDOFF ready`. A final
+report stays given: when the agent is woken after it and ends its turn again, the record is
+kept. The guard prints nothing here. The successor check uses these records.
 
 **The waiting text.** The background-job notice names the point from which a job is handed over
 instead of waited for. A large context makes each idle 5 minutes more expensive, so the point is
@@ -459,8 +460,9 @@ such a message in PreToolUse.
   last `SubagentStart`. A message to a running agent queues at no extra cost and always passes.
 - **Refused** when the agent is finished and one of these holds: it has been idle longer than
   `successor_idle_s` (300 s, the prompt cache is gone); its context is at or past its wrap-up
-  point; its last message was its final report (it starts with `Flags` or contains `HANDOFF
-  ready`). The reason names the facts that apply:
+  point; it has given its final report (a message that starts with `Flags` or contains `HANDOFF
+  ready`; the report stays given when the agent is woken after it). The reason names the facts
+  that apply:
 
 ```
 [context-guard] agent "Port the parser" (a1b2c3d4) has ended its turn (idle 12 min, the 5-minute prompt cache is gone). A message wakes it and its whole context of 141k is written to the cache again. A new phase, a review-fix round, a resume after a pause or a GO after a machine wait goes to a fresh agent started from this one's notes. Send this message again only if it is a ruling or a result the agent asked for and it needs about 5 requests or fewer; the second send passes.
@@ -595,9 +597,12 @@ a long session:
 - the plugin packaging (`hooks.json`, `plugin-run.sh`, `bin/context-guard-ctl`): validated with
   `claude plugin validate` and tested by running the registered command lines, not yet loaded
   by a live session;
-- version 0.3.0: the plugin's agent types, built-in mode, limit classes, the successor check,
-  the unit cap, the waiting text by context, the notice after a compaction and
-  `context-guard-ctl check`. These have run only under the tests and from the command line.
+- version 0.3.0: limit classes in a project's own config, the wrap-up notice and the stop of a
+  lane at its limits in built-in mode, the waiting text by context and the notice after a
+  compaction. These have run only under the tests and from the command line. One short live
+  session in December 2026 covered the plugin's agent types, built-in mode, the limits line at
+  an agent's start, the successor check, the unit cap and `context-guard-ctl check`; it found
+  the defect that 0.3.1 fixes.
 
 Please open an issue when something breaks: the hook contract (field names in the hook input) is the part most likely
 to change between Claude Code releases. It was checked against the hooks reference at

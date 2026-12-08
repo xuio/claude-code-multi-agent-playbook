@@ -336,15 +336,27 @@ class TestSubagentEvents(Env):
         self.assertEqual(self.guard(self.call("SubagentStart"), "--config", cfgp), "")
 
     def test_stop_prints_nothing_and_records(self):
-        for msg, final in (("**Flags:** none\nall done", True), ("## Flags\n", True), ("x\nHANDOFF ready", True),
-                           ("I will wait for the job", False), (None, False)):
-            inp = self.call("SubagentStop", last_assistant_message=msg, stop_hook_active=False)
+        for i, (msg, final) in enumerate((("**Flags:** none\nall done", True), ("## Flags\n", True),
+                                          ("x\nHANDOFF ready", True), ("I will wait for the job", False),
+                                          (None, False))):
+            aid = AID if msg is None else "a%016d" % i              # one agent per message
+            inp = self.call("SubagentStop", agent_id=aid, last_assistant_message=msg, stop_hook_active=False)
             self.assertEqual(self.builtin(inp), "")
-            st = cg.read_state(os.path.join(self.state_dir, "sess_%s.json" % AID))
+            st = cg.read_state(os.path.join(self.state_dir, "sess_%s.json" % aid))
             self.assertEqual(st["final"], final, msg)
             self.assertTrue(cg.is_finished(st))
         self.builtin(self.call())                                   # a later tool call: running again
         self.assertFalse(cg.is_finished(cg.read_state(os.path.join(self.state_dir, "sess_%s.json" % AID))))
+
+    def test_a_final_report_stays_given_after_a_wake(self):
+        path = os.path.join(self.state_dir, "sess_%s.json" % AID)
+        for msg, final in (("I will wait for the job", False), ("Flags: none\nall done", True),
+                           ("received", True), (None, True)):       # woken twice after its final report
+            self.builtin(self.call("SubagentStart", tool_name=None))
+            self.builtin(self.call("SubagentStop", last_assistant_message=msg, stop_hook_active=False))
+            st = cg.read_state(path)
+            self.assertEqual(st["final"], final, msg)
+            self.assertTrue(cg.is_finished(st))
 
 
 class TestSuccessor(unittest.TestCase):
