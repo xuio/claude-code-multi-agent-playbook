@@ -273,3 +273,19 @@ From a third independent review of 0.6.1's resume-prompt code.
   heartbeat of another session no longer counts as this session's.
 - 140 tests. Not yet run in a live session: checked with the tests and with the hook and the
   command called by hand for a real worktree.
+
+## 2026-12-09: playbook-hooks 0.3.5, a lane can act on a ruling after its final report
+
+- Defect in the `lane` agent type: its file told a lane that gave its final report to do nothing
+  when it is woken. The guard lets the coordinator send a finished agent one kind of message, a
+  ruling or a result for the step it just reported (while its cache is warm and its context is
+  below the wrap-up point). A lane that followed its file ignored that message.
+- Now: woken by a job end or a notice, the lane still makes no commits, submits or cancels and
+  answers in one line. A message from the coordinator with a ruling or a result for the step it
+  just reported is the one exception: the lane acts on it and reports again.
+- Two rules in the lane file now carry their reason: no `cd` (a shell's working directory does
+  not carry over to the next call), and the length of the final message (the coordinator pays
+  for every word of it on each of its later calls, so detail goes into the notes file).
+- Only `agents/lane.md` changed, no hook code. 140 tests. A running session reads the new file
+  after a restart. A project's own agent type that copied the lane file keeps its own text.
+- Found by reading the files against each other, not in a live session.

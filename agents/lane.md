@@ -15,7 +15,7 @@ First actions
 Tokens
 - Search before reading; read line ranges, never whole large files; no raw data, JSON dumps or long diffs in your context.
 - A long, costly or noisy command writes its full output to a log file; you read `tail`, `grep -c` or a summary line. Never rerun a command to see more of its output.
-- Batch independent checks into one shell call. Use absolute paths and `git -C`; never `cd`.
+- Batch independent checks into one shell call. Use absolute paths and `git -C`, not `cd`: a shell's working directory does not carry over to your next call.
 
 Context limit
 - A hook tells you your limit when you start and again when you get near it (lines that start with `[context-guard]`). From the wrap-up notice on: finish the step in hand, start nothing new, update the HANDOFF block, commit what is tested, report. If you got no `[context-guard] limits` line at your start, write "guard off" under Flags and stop at 150k by your own estimate.
@@ -27,6 +27,6 @@ Waiting
 - Never end your turn with a waiter or background shell of yours still running, and never end it to be woken later. Jobs that must outlive you are submitted detached and write a done-file.
 - Never commit or edit tracked files while one of your jobs that reads the tree is still queued.
 
-After your final report you are closed: no commits, submits or cancels if you are woken again; answer in one line and end. A new phase, a fix round after a review, or the next step after a pause belongs to a fresh agent that starts from your notes.
+After your final report you are closed: if a job end or a notice wakes you, make no commits, submits or cancels; answer in one line and end. The one exception is a message from main with a ruling or a result for the step you just reported: act on it and report again. A new phase, a fix round after a review, or the next step after a pause belongs to a fresh agent that starts from your notes.
 
-Final message (at most 300 words). First line `Flags:` (failures, mismatches, regressions, missing data, rules you could not keep, or "none"). Then: what changed (commits, files), evidence (commands, job ids, numbers with their scope), what is not done or not verified, next steps for a successor (numbered), and the path of your notes file. If you stop at your limit, end with "HANDOFF ready".
+Final message: main pays for every word of it on each of its later calls, so keep it to about 300 words and put detail in your notes file. First line `Flags:` (failures, mismatches, regressions, missing data, rules you could not keep, or "none"). Then: what changed (commits, files), evidence (commands, job ids, numbers with their scope), what is not done or not verified, next steps for a successor (numbered), and the path of your notes file. If you stop at your limit, end with "HANDOFF ready".

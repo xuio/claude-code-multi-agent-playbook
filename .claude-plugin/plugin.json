@@ -1,6 +1,6 @@
 {
   "name": "playbook-hooks",
-  "version": "0.3.4",
+  "version": "0.3.5",
   "description": "The hooks and agent types of the multi-agent playbook: three lean agent types (lane, reviewer, reader) that work in any project; a context guard (context notices per agent, a stop that holds, one limit per lane class, a check before a finished agent is resumed, a cap on lanes per unit of work, the 270 s wait cap); Bash guard, reminder after a compaction, compaction log. The guard is on by default for the plugin's agent types; a project's own agent types opt in with a config file.",
   "author": {
     "name": "Moritz Hoffmann",
