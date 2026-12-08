@@ -606,7 +606,8 @@ a long session:
   an agent's start, the successor check, the unit cap and `context-guard-ctl check`; it found
   the defect that 0.3.1 fixes, and a second short session confirmed the fix. A third short
   session showed that after a refusal any message to that agent passed; 0.3.3 lets only the
-  refused message pass. That change has run only under the tests.
+  refused message pass, and a fourth short session confirmed it: a different message was
+  refused, the same message sent again passed.
 
 Please open an issue when something breaks: the hook contract (field names in the hook input) is the part most likely
 to change between Claude Code releases. It was checked against the hooks reference at

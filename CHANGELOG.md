@@ -252,4 +252,6 @@ From a third independent review of 0.6.1's resume-prompt code.
   different message five minutes later woke the agent without a check.
 - The refusal says so: "Send this message again, with the same text, only if ...; that second
   send passes, a changed text is refused again."
+- The fix was confirmed in a live session: a different message was refused, the same message
+  sent again passed.
 - 137 tests.
