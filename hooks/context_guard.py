@@ -14,7 +14,7 @@ PreToolUse (all tools, matcher "*"):
     a raised limit or a fallen context lifts it at the next call.
   - successor check (main session, SendMessage): denies once a message to an agent that has ended
     its turn when waking it costs much: idle past the prompt cache, context past its wrap-up
-    point, or its last message was its final report. The second send passes.
+    point, or it has given its final report. The second send passes.
   - unit cap: a launch whose prompt names "UNIT: <name>" counts as a lane of that deliverable;
     past `unit_lane_cap` lanes (plus what the coordinator added) the launch is denied until the
     user agrees to more.
@@ -34,7 +34,7 @@ PostToolUse (all tools): puts a one-line "[context-guard] ..." notice next to th
     a long job; sooner when its context is large).
 
 SubagentStart: tells the new agent its limits. SubagentStop: records when it ended its turn and
-whether that was its final report (prints nothing).
+whether it has given its final report (prints nothing).
 
 Agents cannot see their own context size; this hook tells them. A context notice fires once per
 (session, agent) and re-arms after the context fell again (compaction). A second run for the same
@@ -183,7 +183,7 @@ SUCCESSOR = ("[context-guard] agent {name} has ended its turn ({facts}). A messa
              "requests or fewer; the second send passes.")
 FACT_IDLE = "idle {m} min, the 5-minute prompt cache is gone"
 FACT_CTX = "context {k}k, past its {w}k wrap-up point"
-FACT_FINAL = "its last message was its final report"
+FACT_FINAL = "it has given its final report"
 UNIT_DENY = ("[context-guard] unit \"{u}\" has had {n} lanes (cap {c}): no further lane. Stop and report to "
              "the user: what ships now, what blocks, what the rest costs. After the user's word: {cmd}")
 UNIT_WARN = ("unit \"{u}\": lane {n} of {c} without a stop. Write one line on what blocks and cut the slice "

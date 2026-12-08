@@ -410,7 +410,7 @@ class TestSuccessor(unittest.TestCase):
 
     def test_final_denies(self):
         self.agent(stopped_ago=60, ctx=20_000, final=True)
-        self.assertIn("(its last message was its final report)", self.send())
+        self.assertIn("(it has given its final report)", self.send())
 
     def test_unknown_target_and_off_switch(self):
         self.assertEqual(self.send(to="lane-name"), "")

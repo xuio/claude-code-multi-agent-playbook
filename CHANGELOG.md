@@ -231,3 +231,12 @@ From a third independent review of 0.6.1's resume-prompt code.
   `SubagentStop` keeps the record once it is set, and every later message to that lane is
   checked again. Found in the first live test of 0.3.0.
 - 133 tests.
+
+## 2026-12-08: playbook-hooks 0.3.2, the refusal names the final report correctly
+
+- Successor check: the reason in the refusal now reads "it has given its final report". It
+  read "its last message was its final report", which is no longer exact since 0.3.1: after a
+  wake the lane's last message is its one-line answer. No change in behaviour.
+- The 0.3.1 fix was confirmed in a live session: a second message to a lane that had been woken
+  after its final report was refused.
+- 133 tests.

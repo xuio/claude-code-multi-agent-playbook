@@ -602,7 +602,7 @@ a long session:
   compaction. These have run only under the tests and from the command line. One short live
   session in December 2026 covered the plugin's agent types, built-in mode, the limits line at
   an agent's start, the successor check, the unit cap and `context-guard-ctl check`; it found
-  the defect that 0.3.1 fixes.
+  the defect that 0.3.1 fixes, and a second short session confirmed the fix.
 
 Please open an issue when something breaks: the hook contract (field names in the hook input) is the part most likely
 to change between Claude Code releases. It was checked against the hooks reference at
