@@ -255,3 +255,21 @@ From a third independent review of 0.6.1's resume-prompt code.
 - The fix was confirmed in a live session: a different message was refused, the same message
   sent again passed.
 - 137 tests.
+
+## 2026-12-08: playbook-hooks 0.3.4, the control command follows the hook into a worktree
+
+- Defect: in a session that works in a worktree, `context-guard-ctl` could read another copy of
+  `context_guard.json` than the guard hook. The hook starts from the session's project folder,
+  which can be the main folder; the command started from the current folder, the worktree, and a
+  committed config has a copy there. `check` then printed "FAIL the guard hook did not fire"
+  although the hook had fired, and a limit set with `set` went into the worktree's overrides
+  file, which the hook never reads. Found in a live session in a worktree.
+- Fix: at every Bash call that names the control command the hook notes its project folder for
+  the session, with and without a project config (until now only in built-in mode, once). The
+  command starts from that folder when `$CLAUDE_CODE_SESSION_ID` is set. `--project DIR` and
+  `--config PATH` still win; without a note the lookup is as before.
+- `check`: where the command still reads another config than the hook, the line names both
+  files and the `--project` folder to pass, in place of the advice to restart. A fresh
+  heartbeat of another session no longer counts as this session's.
+- 140 tests. Not yet run in a live session: checked with the tests and with the hook and the
+  command called by hand for a real worktree.

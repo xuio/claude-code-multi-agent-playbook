@@ -360,14 +360,20 @@ def builtin_project(inp: dict):
     return p if isinstance(p, str) and os.path.isabs(p) else None
 
 
-def note_session(inp: dict, project: str) -> None:
-    """Built-in mode, main session: write the session's project file once."""
+def note_session(inp: dict, project) -> None:
+    """Writes the session's project file: the folder this hook starts its lookup from. The control
+    command reads it, so that it works on the files the hook uses, also when it is run from another
+    folder (a worktree of the project, for one). Written again only when the folder differs."""
     sid = inp.get("session_id")
-    if not sid or inp.get("agent_id"):
+    if not sid or not isinstance(project, str) or not os.path.isabs(project):
         return
     p = session_file(sid)
-    if os.path.exists(p):
-        return
+    try:
+        with open(p) as f:
+            if f.readline().strip() == project:
+                return
+    except OSError:
+        pass
     try:
         os.makedirs(os.path.dirname(p), exist_ok=True)
         tmp = f"{p}.{os.getpid()}.tmp"
@@ -606,11 +612,13 @@ def update_state(sp: str, change) -> None:
 
 def heartbeat(inp: dict, cfg: dict, now: float) -> None:
     """PreToolUse of a Bash call that runs the control command: proof for `context-guard-ctl check`
-    that the hook fires in this session."""
+    that the hook fires in this session. It also notes the session's project folder (with and without
+    a project config), which the control command then starts from."""
     ti = inp.get("tool_input")
     cmd = ti.get("command") if isinstance(ti, dict) else None
     if not is_bash(inp.get("tool_name")) or not isinstance(cmd, str) or not any(n in cmd for n in CTL_NAMES):
         return
+    note_session(inp, os.environ.get("CLAUDE_PROJECT_DIR"))
     folder = cfg.get("_dir")
     if not folder:
         return
@@ -1310,7 +1318,8 @@ def main(argv=None) -> int:
             if not project:
                 return 0
             cfg = builtin_config(project)
-            note_session(inp, project)
+            if not inp.get("agent_id"):       # an agent's cwd can be another folder than the session's
+                note_session(inp, project)
         else:
             cp = config_path(a.config)
             if a.require_config and not os.path.isfile(cp):

@@ -32,8 +32,10 @@ the plugin's agent types and the project's and user's own, the limits in force, 
 `units` lists the lane counts per deliverable; `unit` lifts a unit's cap or resets its count.
 
 Options: --config PATH, --project DIR. Lookup: --config, $CONTEXT_GUARD_CONFIG, the first
-.claude/hooks/context_guard.json walking up from --project (else from $CLAUDE_PROJECT_DIR and the
-current folder), a context_guard.json next to this script if it exists. Without one: built-in
+.claude/hooks/context_guard.json walking up from --project, else from the folder the guard hook
+noted for $CLAUDE_CODE_SESSION_ID (the folder the hook itself starts from, so that both read the
+same file also when this command runs in a worktree), else from $CLAUDE_PROJECT_DIR and the
+current folder; a context_guard.json next to this script if it exists. Without one: built-in
 mode for the project folder (--project, else the folder the guard noted for
 $CLAUDE_CODE_SESSION_ID, else $CLAUDE_PROJECT_DIR, else the current folder), with its files in
 ~/.cache/context-guard/projects/<project folder as a name>/. Python 3.8+, standard library only.
@@ -149,7 +151,24 @@ PLUGIN_ROOT = os.path.dirname(HERE)
 ABOVE_200K = "Above 200k: get the user's word first and name it in --reason."
 NO_HEARTBEAT = ("FAIL the guard hook did not fire for this call: the plugin is not loaded in this session "
                 "(run /reload-plugins or restart), or the project runs an older copied script")
+OTHER_CONFIG = ("FAIL the guard hook fired, but it reads another config than this command: the hook reads %s, "
+                "this command read %s. Limits set here do not reach the hook. Run this command with "
+                "--project %s (a restart does not change this)")
 RELOAD = "If the Agent tool does not list a type, run /reload-plugins or restart the session."
+
+
+def session_project():
+    """The folder the guard hook noted for this session ($CLAUDE_CODE_SESSION_ID): the folder the
+    hook starts its own lookup from. None without a session id or a note."""
+    sid = os.environ.get("CLAUDE_CODE_SESSION_ID")
+    if not sid:
+        return None
+    try:
+        with open(cg.session_file(sid)) as f:
+            p = f.readline().strip()
+    except OSError:
+        return None
+    return p if os.path.isabs(p) else None
 
 
 def builtin_project(args):
@@ -157,25 +176,20 @@ def builtin_project(args):
     $CLAUDE_PROJECT_DIR, else the current folder."""
     if args.project:
         return os.path.abspath(args.project)
-    sid = os.environ.get("CLAUDE_CODE_SESSION_ID")
-    if sid:
-        try:
-            with open(cg.session_file(sid)) as f:
-                p = f.readline().strip()
-            if os.path.isabs(p):
-                return p
-        except OSError:
-            pass
-    return os.path.abspath(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
+    return session_project() or os.path.abspath(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
 
 
 def find_config(args):
-    """--config, $CONTEXT_GUARD_CONFIG, the project config walking up from --project (else from
-    $CLAUDE_PROJECT_DIR and the current folder), a context_guard.json beside this script if one
-    exists; else built-in mode for the project folder."""
+    """--config, $CONTEXT_GUARD_CONFIG, the project config walking up from --project, else from the
+    folder the guard noted for this session, else from $CLAUDE_PROJECT_DIR and the current folder;
+    a context_guard.json beside this script if one exists; else built-in mode for the project
+    folder. The noted folder comes before the current folder because the hook does not start from
+    the current folder: in a worktree session the two can hold different copies of the config."""
     if args.config or os.environ.get("CONTEXT_GUARD_CONFIG"):
         return cg.load_config(args.config or os.environ["CONTEXT_GUARD_CONFIG"])
-    starts = (args.project,) if args.project else (os.environ.get("CLAUDE_PROJECT_DIR"), os.getcwd())
+    noted = None if args.project else session_project()
+    starts = (args.project,) if args.project else (noted,) if noted else (
+        os.environ.get("CLAUDE_PROJECT_DIR"), os.getcwd())
     for start in starts:
         p = cg.find_up(start, cg.PROJECT_CONFIG)
         if p:
@@ -424,12 +438,44 @@ def cmd_unit(args, cfg, now):
     print("unit %s: %d lanes, cap %d" % (args.name, u.get("n") or 0, cg.unit_cap(cfg, u)))
 
 
+def heartbeat_age(folder, now):
+    """Seconds since the guard hook fired for a control-command call, by the heartbeat file in
+    `folder`; None when there is none, it is too old, or it is another session's."""
+    hb = cg.read_state(os.path.join(folder, "heartbeat.json"))
+    ts, sid = hb.get("ts"), os.environ.get("CLAUDE_CODE_SESSION_ID")
+    if not isinstance(ts, (int, float)) or not 0 <= now - ts <= cg.HEARTBEAT_S:
+        return None
+    if sid and hb.get("session_id") not in (None, sid):
+        return None
+    return now - ts
+
+
+def live_config_above(project, now):
+    """A project config in a folder above `project` with a fresh heartbeat beside it: the config the
+    hook of this session reads when this command read another one. None when there is none."""
+    tail = os.sep + cg.PROJECT_CONFIG
+    d = os.path.dirname(os.path.abspath(project))
+    while True:
+        p = cg.find_up(d, cg.PROJECT_CONFIG)
+        if not p:
+            return None
+        if heartbeat_age(os.path.dirname(p), now) is not None:
+            return p
+        root = p[:-len(tail)]
+        if os.path.dirname(root) == root:
+            return None
+        d = os.path.dirname(root)
+
+
 def cmd_check(cfg, args, path, now):
     project = project_of(cfg, args)
     print("OK mode: " + mode_line(cfg))
-    hb = cg.read_state(os.path.join(cfg["_dir"], "heartbeat.json")).get("ts")
-    if isinstance(hb, (int, float)) and 0 <= now - hb <= cg.HEARTBEAT_S:
-        print("OK hooks live in this session (the guard fired %d s ago)" % (now - hb))
+    age = heartbeat_age(cfg["_dir"], now)
+    other = None if age is not None else live_config_above(project, now)
+    if age is not None:
+        print("OK hooks live in this session (the guard fired %d s ago)" % age)
+    elif other:
+        print(OTHER_CONFIG % (other, mode_line(cfg), other[:-len(os.sep + cg.PROJECT_CONFIG)]))
     else:
         print(NO_HEARTBEAT)
     print(check_answers(cfg, project))

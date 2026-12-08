@@ -91,8 +91,10 @@ opted in with a file in its `.claude/hooks/` folder:
 | `after-compaction.txt` | the reminder after a compaction |
 
 Copy them from the `*.example.*` files here and edit them; `{}` is a valid `context_guard.json`
-(all defaults). The files are looked up walking up from the project folder, so a session in a
-worktree below the project uses the project's files. In a project without them the hooks exit at
+(all defaults). The files are looked up walking up from the session's project folder
+(`$CLAUDE_PROJECT_DIR`), so a session in a worktree below the project uses the project's files
+when the worktree has none of its own or when the session's project folder is the main folder
+(see [Config](#config-context_guardjson)). In a project without them the hooks exit at
 once and print nothing, except the context guard's built-in mode.
 
 - **The control command** is on the Bash tool's `PATH` as `context-guard-ctl`, with the same
@@ -232,8 +234,21 @@ it handled, under a file lock, so parallel tool calls are covered too.
 Found in this order: `--config PATH`; the environment variable `CONTEXT_GUARD_CONFIG`; the first
 `.claude/hooks/context_guard.json` found walking up from `$CLAUDE_PROJECT_DIR` to the filesystem
 root (so a session in a worktree below the project finds the project's file); the file next to
-the script, if it exists. `context_guard_ctl.py` looks the same way and also walks up from the
-current folder; with `--project DIR` it walks up from that folder only. With `--require-config`
+the script, if it exists. `context_guard_ctl.py` looks the same way, from the folder the hook
+noted for the session (below); without such a note it walks up from `$CLAUDE_PROJECT_DIR` and
+then from the current folder; with `--project DIR` it walks up from that folder only.
+
+The hook and the control command must read the same file, or a limit set with the command never
+reaches the hook. They can start from different folders: the Bash tool does not always pass
+`$CLAUDE_PROJECT_DIR` on, and a session that works in a worktree can have the main folder as its
+project folder while its commands run in the worktree (seen in the Claude desktop app, December
+2026). When the config is committed, the worktree holds its own copy, and until 0.3.3 the
+command read that copy while the hook read the main folder's. Since 0.3.4 the hook notes its
+project folder for the session (`~/.cache/context-guard/sessions/<session id>.project`) each
+time a Bash call names the control command, and the command starts from that folder when
+`$CLAUDE_CODE_SESSION_ID` is set. So in a session the command works on the files the hook uses,
+whatever the current folder is; to look at another folder's files pass `--project DIR`. Where
+the command still reads another config than the hook, `check` says so and names both. With `--require-config`
 the guard does nothing at all when no file is found: a copy installed for all projects stays
 silent in a project that has not opted in. With `--builtin` (what the plugin uses when no file is
 found) it runs on the defaults, see [Built-in mode](#without-a-project-config-built-in-mode).
@@ -607,7 +622,10 @@ a long session:
   the defect that 0.3.1 fixes, and a second short session confirmed the fix. A third short
   session showed that after a refusal any message to that agent passed; 0.3.3 lets only the
   refused message pass, and a fourth short session confirmed it: a different message was
-  refused, the same message sent again passed.
+  refused, the same message sent again passed. A session in a worktree then showed a false FAIL
+  of `context-guard-ctl check` (the command read the worktree's copy of the config, the hook the
+  main folder's); 0.3.4 makes the command follow the hook. That fix has run under the tests and
+  with the hook and the command called by hand for a real worktree, not yet in a live session.
 
 Please open an issue when something breaks: the hook contract (field names in the hook input) is the part most likely
 to change between Claude Code releases. It was checked against the hooks reference at

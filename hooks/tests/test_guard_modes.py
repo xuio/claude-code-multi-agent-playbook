@@ -281,6 +281,73 @@ class TestControlLookup(Env):
             json.dump({"ts": time.time() - 600}, f)
         self.assertIn("FAIL the guard hook did not fire", self.ctl("check", env=env).stdout)
 
+    def worktree(self):
+        """A worktree below the project that holds its own copy of the config, as a checkout does.
+        Returns the main config, the worktree folder and the worktree's config."""
+        cfgp = self.write_config(agent_types={"w": {"class": "batch"}})
+        wt = os.path.join(self.project, ".claude", "worktrees", "w")
+        hooks = os.path.join(wt, ".claude", "hooks")
+        os.makedirs(hooks)
+        shutil.copy(cfgp, hooks)
+        return cfgp, wt, os.path.join(hooks, "context_guard.json")
+
+    def ctl_call(self, **kw):
+        return self.call("PreToolUse", tool_input={"command": "context-guard-ctl check"}, **kw)
+
+    def noted(self):
+        with open(cg.session_file("sess")) as f:
+            return f.read()
+
+    def test_session_note_follows_the_hook(self):
+        cfgp = self.write_config()
+        self.guard(self.call("PreToolUse", sub=False), "--config", cfgp)     # no control command: no note
+        self.assertFalse(os.path.exists(cg.session_file("sess")))
+        self.guard(self.ctl_call(), "--config", cfgp)                        # a sub-agent's call notes it too
+        self.assertEqual(self.noted(), self.project + "\n")
+        other = os.path.join(self.tmp, "other")
+        os.makedirs(other)
+        self.guard(self.ctl_call(sub=False), "--config", cfgp, env={"CLAUDE_PROJECT_DIR": other})
+        self.assertEqual(self.noted(), other + "\n")                         # written again when it differs
+        self.guard(self.ctl_call(sub=False), "--config", cfgp, env={"CLAUDE_PROJECT_DIR": ""})
+        self.assertEqual(self.noted(), other + "\n")                         # no folder: the note stays
+
+    def test_from_a_worktree_the_command_follows_the_hook(self):
+        cfgp, wt, wcfg = self.worktree()
+        env = {"CLAUDE_CODE_SESSION_ID": "sess"}
+        # the hook of a worktree session starts from the main folder and reads the main config
+        self.guard(self.ctl_call(sub=False), "--config", cfgp)
+        out = self.ctl("check", env=env, cwd=wt).stdout
+        self.assertIn("OK mode: project config " + cfgp, out)
+        self.assertIn("OK hooks live in this session", out)
+        self.assertIn("OK the guard script answers", out)
+        self.assertNotIn("FAIL", out)
+        r = self.ctl("set", "--default", "--limit", "120000", env=env, cwd=wt)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        name = "context_guard.overrides.json"
+        self.assertTrue(os.path.isfile(os.path.join(os.path.dirname(cfgp), name)))
+        self.assertFalse(os.path.exists(os.path.join(os.path.dirname(wcfg), name)))
+        self.set_ctx(self.sub_tp, 101_000)                                   # the hook reads that file
+        self.assertIn("before your 120k limit", self.text(self.guard(self.call(), "--config", cfgp)))
+        # --project still names another folder
+        self.assertIn("project config " + wcfg, self.ctl("show", "--project", wt, env=env).stdout)
+
+    def test_check_names_the_config_the_hook_reads(self):
+        cfgp, wt, wcfg = self.worktree()
+        real = os.path.realpath
+        self.guard(self.ctl_call(sub=False), "--config", cfgp)
+        out = self.ctl("check", cwd=wt).stdout            # no session id: the lookup starts from the current folder
+        self.assertIn("OK mode: project config " + real(wcfg), out)
+        self.assertIn("FAIL the guard hook fired, but it reads another config", out)
+        self.assertIn("the hook reads %s," % real(cfgp), out)
+        self.assertIn("--project %s (" % real(self.project), out)
+        self.assertNotIn("did not fire", out)
+        # a fresh heartbeat of another session does not count as this session's
+        out = self.ctl("check", env={"CLAUDE_CODE_SESSION_ID": "other"}, cwd=wt).stdout
+        self.assertIn("FAIL the guard hook did not fire", out)
+        self.assertNotIn("another config", out)
+        out = self.ctl("check", "--project", self.project, env={"CLAUDE_CODE_SESSION_ID": "other"}).stdout
+        self.assertIn("FAIL the guard hook did not fire", out)
+
     def test_frontmatter(self):
         sys.path.insert(0, HOOKS)
         import context_guard_ctl as ctl

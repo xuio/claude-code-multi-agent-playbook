@@ -3,5 +3,6 @@
 # folder on the Bash tool's PATH while the plugin is enabled, so a coordinator can run
 #   context-guard-ctl show
 #   context-guard-ctl set --agent <agent id> --limit 200000 --for 90m --reason "..."
-# from the project folder. The config is found as the guard finds it (hooks/README.md).
+# from any folder of the session, a worktree included: the command starts from the folder the
+# guard hook noted for the session, so both read the same config (hooks/README.md).
 exec python3 -I "$(dirname "$0")/../hooks/context_guard_ctl.py" "$@"
