@@ -289,3 +289,14 @@ From a third independent review of 0.6.1's resume-prompt code.
 - Only `agents/lane.md` changed, no hook code. 140 tests. A running session reads the new file
   after a restart. A project's own agent type that copied the lane file keeps its own text.
 - Found by reading the files against each other, not in a live session.
+
+## 2026-12-21: self-compact 0.8.0, T3 Code delegates keep working
+
+- `plugins/self-compact/` 0.8.0: a T3 Code delegate that compacted itself ended its turn, and T3
+  Code reported the unfinished task as completed (13 self-compactions of 12 delegates, 8 with
+  `resume`). The plugin now tells delegates apart by `T3CODE_THREAD_ID` and treats them like
+  sub-agents: requests are refused, with no reminder and no own compaction. A thread that another
+  agent launched is asked once for a `resume`. Option `t3ThreadRules` (on by default).
+- R-safe-6 covers T3 Code delegates; STARTER-KIT.md says the tool is for the coordinator only.
+- 132 tests. In a live delegate the request was refused and the delegate worked on in the same
+  turn. The rule for launched threads has only run in the test engine.

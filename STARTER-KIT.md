@@ -268,7 +268,8 @@ at most 700 words (what the user asked, what was answered or promised, decisions
 file paths, what was in progress); no rules, earlier history or file contents.
 
 With the `self-compact` plugin these are the three fields of its tool: `instructions`, `carry`
-and `resume`.
+and `resume`. The tool is for the coordinator only: from 0.8.0 it refuses T3 Code delegates as
+it refuses sub-agents (R-safe-6).
 
 Never call cancel on a compaction you did not request yourself in this context.
 
