@@ -310,3 +310,9 @@ From a third independent review of 0.6.1's resume-prompt code.
 - 137 tests. Live: one headless Claude Code session marked as a delegate, with a 200k window, was
   compacted three times inside one turn and finished its 12-file task correctly. Not yet seen in
   a delegate that T3 Code itself started.
+
+## 2026-12-21: playbook-hooks 0.3.6, the current rules reach installed copies
+
+- The plugin carries PLAYBOOK.md, RULES.md and STARTER-KIT.md. The two changes above edited them
+  without a new plugin version, so `claude plugin update` kept the old files. This version only
+  delivers them (R-safe-6, R-ctx-15); no hook code and no agent type changed.
