@@ -300,3 +300,13 @@ From a third independent review of 0.6.1's resume-prompt code.
 - R-safe-6 covers T3 Code delegates; STARTER-KIT.md says the tool is for the coordinator only.
 - 132 tests. In a live delegate the request was refused and the delegate worked on in the same
   turn. The rule for launched threads has only run in the test engine.
+
+## 2026-12-21: self-compact 0.9.0 and R-ctx-15, delegates through a compaction
+
+- `plugins/self-compact/` 0.9.0: a T3 Code delegate is asked to update its notes from 150k tokens on
+  (`t3DelegateNotesAt`) and to keep working; after the automatic compaction it finds its brief
+  verbatim and the advice to read its notes; the log names each compaction of a delegate.
+- New rule R-ctx-15: in T3 Code, `freshContext` only for a new task.
+- 137 tests. Live: one headless Claude Code session marked as a delegate, with a 200k window, was
+  compacted three times inside one turn and finished its 12-file task correctly. Not yet seen in
+  a delegate that T3 Code itself started.

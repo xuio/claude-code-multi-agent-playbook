@@ -323,6 +323,17 @@ reads unless one decides something you cannot measure; then one downscaled crop"
 - Check: at most 2 concurrent workflow runs unless the user says otherwise; queue the rest. A
   token estimate comes before any bulk job, and the user is asked above ~20M tokens `[U]`.
 
+**R-ctx-15. In T3 Code, `freshContext` is for a new task only.** A follow-up to a delegate whose
+task is unfinished goes without it (`t3_thread_send`), so the delegate keeps its context and the
+summary of its last compaction. A new task or phase in the same thread may start with
+`freshContext: true`; its message then stands alone: goal, paths, notes file, rules.
+- Why: `freshContext` works like `/clear`. In 6 follow-ups to T3 delegates it was used to go on
+  after a self-compaction or for a fix round `[M]`; the delegate then knew only what the message
+  and its notes file held, and the summary it had just paid for was gone.
+- A delegate that is past its limit and idle gets no follow-up at all: launch a successor from its
+  notes (R-ctx-1, R-ctx-2).
+- Check: a follow-up with `freshContext` names the notes file or repeats the full brief.
+
 ### 3.2 Waiting
 
 **R-wait-1. Waits up to ~45 min: poll in the foreground, at most 240 s per call (never above 270 s). Longer waits: the
@@ -1170,7 +1181,8 @@ on the automatic compaction inside the turn, so leave that on.
   were reported to the coordinator as finished tasks, 8 of them with a `resume` prompt `[M]`.
 - Check: the `self-compact` plugin in this repository refuses calls from sub-agents since 0.4.0.
   From 0.8.0 it refuses T3 Code delegates too, gives them no reminder, and asks a thread that
-  another agent launched (`t3_thread_launch`) once for a `resume`.
+  another agent launched (`t3_thread_launch`) once for a `resume`. From 0.9.0 it asks a delegate
+  to save its notes from 150k on and puts the brief verbatim after the automatic compaction.
   The rule stays in briefs for older versions and for other plugins.
 
 **R-safe-7. Secrets** never in briefs, notes, commits or URLs.
