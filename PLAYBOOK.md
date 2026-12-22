@@ -1173,16 +1173,20 @@ anything.
 
 **R-safe-6. Shared session state.** If a plugin (e.g. self-compaction) is keyed by session id and
 sub-agents share the coordinator's session id, sub-agents must never call it. A T3 Code delegate
-(`delegate_task`) has a session of its own and never compacts itself either: the compaction ends
-its turn, and T3 Code reports the unfinished task as completed. It keeps a notes file and relies
+(`delegate_task`, on this or another machine) has a session of its own and never compacts itself
+either: the compaction ends its turn, and T3 Code reports the unfinished task as completed and
+closes the session before the compaction is done. It keeps a notes file and relies
 on the automatic compaction inside the turn, so leave that on.
 - Why: a sub-agent's compaction request compacted the coordinator instead, and the coordinator's
   cancel dropped a sub-agent's request `[I]`. In T3 Code all 13 self-compactions of 12 delegates
-  were reported to the coordinator as finished tasks, 8 of them with a `resume` prompt `[M]`.
+  were reported to the coordinator as finished tasks, 8 of them with a `resume` prompt `[M]`. On
+  one machine all 44 self-compactions of delegates started from elsewhere were cut off, with
+  their carried text and `resume` lost `[M]`.
 - Check: the `self-compact` plugin in this repository refuses calls from sub-agents since 0.4.0.
   From 0.8.0 it refuses T3 Code delegates too, gives them no reminder, and asks a thread that
   another agent launched (`t3_thread_launch`) once for a `resume`. From 0.9.0 it asks a delegate
-  to save its notes from 150k on and puts the brief verbatim after the automatic compaction.
+  to save its notes from 150k on and puts the brief verbatim after the automatic compaction. From
+  0.9.1 it also recognizes delegates that were started from another machine.
   The rule stays in briefs for older versions and for other plugins.
 
 **R-safe-7. Secrets** never in briefs, notes, commits or URLs.

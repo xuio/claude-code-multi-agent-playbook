@@ -316,3 +316,15 @@ From a third independent review of 0.6.1's resume-prompt code.
 - The plugin carries PLAYBOOK.md, RULES.md and STARTER-KIT.md. The two changes above edited them
   without a new plugin version, so `claude plugin update` kept the old files. This version only
   delivers them (R-safe-6, R-ctx-15); no hook code and no agent type changed.
+
+## 2026-12-22: self-compact 0.9.1, T3 Code delegates started from another machine
+
+- `plugins/self-compact/` 0.9.1: a delegate that was started from another machine has a thread id
+  beginning with `mcp:launch:`. 0.8.0 and 0.9.0 took it for a launched thread and let it compact
+  itself. T3 Code closed the session about 0.2 s after the turn ended, so the compaction never
+  finished and its `carry` and `resume` were lost (all 44 on one machine in three days). Such
+  delegates are now treated like local ones; launched threads are recognized by `mcp:<uuid>`.
+- The README names a second case the plugin cannot prevent: with T3 Code's auto-settle on merge
+  switched on, a compaction right after a merge is cut off in ordinary threads too.
+- R-safe-6 covers both kinds of delegate. 141 tests.
+- playbook-hooks 0.3.7 delivers the changed rule; no hook code and no agent type changed.
